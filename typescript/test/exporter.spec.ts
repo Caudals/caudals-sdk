@@ -5,6 +5,7 @@ import { nodeTransport } from "../src/http.js";
 import { flush, stats } from "../src/state.js";
 import { span, trace } from "../src/tracing.js";
 import { TEST_KEY, setupHarness } from "./helpers.js";
+import { VERSION } from "../src/version";
 
 const h = setupHarness();
 
@@ -80,7 +81,7 @@ describe("batching", () => {
     expect(post.headers["content-encoding"]).toBe("gzip");
     expect(post.rawLength).toBeLessThan(40_000);
     const body = post.body as { sdk: { name: string; version: string }; events: unknown[] };
-    expect(body.sdk).toEqual({ name: "caudals-typescript", version: "0.1.0" });
+    expect(body.sdk).toEqual({ name: "caudals-typescript", version: VERSION });
     expect(body.events).toHaveLength(2);
     expect(post.headers.authorization).toBe(`Bearer ${TEST_KEY}`);
   });

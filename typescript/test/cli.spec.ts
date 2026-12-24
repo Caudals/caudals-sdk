@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliIO } from "../src/cli/run.js";
 import { TEST_KEY, tempDir, setupHarness } from "./helpers.js";
+import { VERSION } from "../src/version";
 
 const h = setupHarness();
 const DATASET = "4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b8c";
@@ -45,7 +46,7 @@ describe("caudals CLI", () => {
     expect((await caudals(["--help"])).code).toBe(0);
     expect((await caudals(["--help"])).stdout).toContain("Usage: caudals <command>");
     expect((await caudals([])).code).toBe(2);
-    expect(await caudals(["--version"])).toMatchObject({ code: 0, stdout: "0.1.0\n" });
+    expect(await caudals(["--version"])).toMatchObject({ code: 0, stdout: `${VERSION}\n` });
     const unknown = await caudals(["deploy"]);
     expect(unknown.code).toBe(2);
     expect(unknown.stderr).toContain('unknown command "deploy"');
