@@ -1,0 +1,99 @@
+{
+  "name": "caudals",
+  "version": "0.1.0",
+  "description": "Caudals SDK and CLI for TypeScript: trace AI agents, log production feedback and run evaluations in code and CI.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "caudals": "./dist/cli.cjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepack": "npm run build"
+  },
+  "tsup": {
+    "entry": {
+      "index": "src/index.ts",
+      "cli": "src/cli/main.ts"
+    },
+    "format": [
+      "esm",
+      "cjs"
+    ],
+    "dts": {
+      "entry": {
+        "index": "src/index.ts"
+      }
+    },
+    "target": "node18",
+    "platform": "node",
+    "splitting": false,
+    "sourcemap": false,
+    "clean": true,
+    "shims": false
+  },
+  "keywords": [
+    "caudals",
+    "llm",
+    "ai-agents",
+    "tracing",
+    "observability",
+    "evaluation",
+    "opentelemetry",
+    "openai",
+    "anthropic",
+    "langchain"
+  ],
+  "homepage": "https://docs.caudals.com/sdks/typescript",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.5.1",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "author": {
+    "name": "Caudals",
+    "email": "hello@caudals.com",
+    "url": "https://caudals.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Caudals/caudals-sdk.git",
+    "directory": "typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/Caudals/caudals-sdk/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,68 @@
+name: Release
+
+# A tag publishes one package: python-v0.1.0 to PyPI, typescript-v0.1.0 to npm. Both registries trust this workflow by
+# its identity, so there is no publishing token to keep or to leak.
+
+on:
+  push:
+    tags: ["python-v*", "typescript-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    if: startsWith(github.ref_name, 'python-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: { name: pypi, url: "https://pypi.org/project/caudals/" }
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: Test and build
+        working-directory: python
+        run: |
+          python -m pip install -q build -e ".[dev]"
+          test "python-v$(python -c 'import caudals; print(caudals.__version__)')" = "$GITHUB_REF_NAME"
+          python -m pytest -q
+          python -m build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with: { packages-dir: python/dist }
+
+  typescript:
+    if: startsWith(github.ref_name, 'typescript-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: { name: npm, url: "https://www.npmjs.com/package/caudals" }
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "24", registry-url: "https://registry.npmjs.org", package-manager-cache: false }
+      - name: Test and publish
+        working-directory: typescript
+        run: |
+          test "typescript-v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          grep -q "VERSION = \"${GITHUB_REF_NAME#typescript-v}\"" src/version.ts
+          npm ci --no-audit --no-fund
+          npm run typecheck && npm test
+          npm publish
+
+  notes:
+    needs: [python, typescript]
+    if: always() && !failure() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          package="${GITHUB_REF_NAME%-v*}"; version="${GITHUB_REF_NAME##*-v}"
+          awk -v v="## $version " 'index($0 " ", v) == 1 { on = 1; next } /^## / { on = 0 } on' "$package/CHANGELOG.md" > /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" --title "$package $version" --notes-file /tmp/notes.md --verify-tag

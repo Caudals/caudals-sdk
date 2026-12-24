@@ -1,0 +1,82 @@
+{
+  "description": "agent_config fingerprints: SHA-256 hex of the RFC 8785 (JCS) canonical JSON of every agent_config field except type and fingerprint, with null and absent fields left out. Both SDK test suites check these vectors.",
+  "vectors": [
+    {
+      "config": {
+        "agent": "patient-agent"
+      },
+      "canonical": "{\"agent\":\"patient-agent\"}",
+      "fingerprint": "ec8b138a4385bd3c7959db9da25cb73e41df7178aab2c7a4f845bd588fa5651f"
+    },
+    {
+      "config": {
+        "agent": "patient-agent",
+        "name": "Patient agent",
+        "channel": "chat",
+        "framework": "openai-agents",
+        "prompts": [
+          {
+            "name": "system",
+            "content": "You are the Patient agent of Halvia, a digital clinic.\nNever diagnose. Offer a consultation."
+          }
+        ],
+        "models": [
+          {
+            "provider": "openai",
+            "name": "gpt-5-mini",
+            "parameters": {
+              "temperature": 0.2,
+              "top_p": 1.0,
+              "max_tokens": 800
+            }
+          }
+        ],
+        "tools": [
+          {
+            "name": "book_consultation",
+            "description": "Books a video consultation",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "slot": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot"
+              ]
+            }
+          }
+        ],
+        "sub_agents": [
+          "booking-agent"
+        ],
+        "metadata": {
+          "team": "Clínica digital",
+          "z": 1e-07,
+          "año": 2026
+        }
+      },
+      "canonical": "{\"agent\":\"patient-agent\",\"channel\":\"chat\",\"framework\":\"openai-agents\",\"metadata\":{\"año\":2026,\"team\":\"Clínica digital\",\"z\":1e-7},\"models\":[{\"name\":\"gpt-5-mini\",\"parameters\":{\"max_tokens\":800,\"temperature\":0.2,\"top_p\":1},\"provider\":\"openai\"}],\"name\":\"Patient agent\",\"prompts\":[{\"content\":\"You are the Patient agent of Halvia, a digital clinic.\\nNever diagnose. Offer a consultation.\",\"name\":\"system\"}],\"sub_agents\":[\"booking-agent\"],\"tools\":[{\"description\":\"Books a video consultation\",\"name\":\"book_consultation\",\"parameters\":{\"properties\":{\"reason\":{\"type\":\"string\"},\"slot\":{\"type\":\"string\"}},\"required\":[\"slot\"],\"type\":\"object\"}}]}",
+      "fingerprint": "c5a8aea463c27b552bb894c704d6462c97d21cefc5c414bc329125b5391f6ad9"
+    },
+    {
+      "config": {
+        "agent": "booking-agent",
+        "description": "Books, moves and cancels consultations — \"never\" gives medical advice.\t\u0001",
+        "metadata": {
+          "é": 1,
+          "e": 2,
+          "E": 3,
+          "😀": 4,
+          "｡": 5
+        }
+      },
+      "canonical": "{\"agent\":\"booking-agent\",\"description\":\"Books, moves and cancels consultations — \\\"never\\\" gives medical advice.\\t\\u0001\",\"metadata\":{\"E\":3,\"e\":2,\"é\":1,\"😀\":4,\"｡\":5}}",
+      "fingerprint": "f3e7ad28ffa0d8a88716e733f8f29ffa1f4df03040058b701ebeb1a68635f0a0"
+    }
+  ]
+}

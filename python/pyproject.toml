@@ -1,0 +1,83 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "caudals"
+dynamic = ["version"]
+description = "Caudals SDK: trace, evaluate and monitor AI agents, with the caudals CLI."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [{ name = "Caudals", email = "hello@caudals.com" }]
+keywords = ["ai", "agents", "llm", "evaluation", "tracing", "observability", "monitoring"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Libraries",
+  "Topic :: Software Development :: Testing",
+  "Typing :: Typed",
+]
+# No runtime dependencies: the SDK uses only the standard library. The extras
+# below install the libraries an integration instruments; the SDK never imports
+# a library that is not installed.
+dependencies = []
+
+[project.optional-dependencies]
+openai = ["openai>=1.0"]
+anthropic = ["anthropic>=0.30"]
+google-genai = ["google-genai>=1.0"]
+bedrock = ["boto3>=1.34"]
+mistral = ["mistralai>=1.0"]
+cohere = ["cohere>=5.0"]
+litellm = ["litellm>=1.40"]
+langchain = ["langchain-core>=0.2"]
+langgraph = ["langgraph>=0.2", "langchain-core>=0.2"]
+llama-index = ["llama-index-core>=0.10.20"]
+openai-agents = ["openai-agents>=0.1"]
+crewai = ["crewai>=0.80"]
+pydantic-ai = ["pydantic-ai-slim>=0.4"]
+dspy = ["dspy>=2.5"]
+haystack = ["haystack-ai>=2.0"]
+otel = ["opentelemetry-sdk>=1.20", "opentelemetry-exporter-otlp-proto-http>=1.20"]
+dev = ["pytest>=7", "pytest-asyncio>=0.21"]
+
+[project.scripts]
+caudals = "caudals.cli:main"
+
+[project.urls]
+Homepage = "https://caudals.com"
+Documentation = "https://docs.caudals.com/sdks/python"
+Repository = "https://github.com/Caudals/caudals-sdk"
+Issues = "https://github.com/Caudals/caudals-sdk/issues"
+Changelog = "https://github.com/Caudals/caudals-sdk/blob/main/python/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/caudals/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/caudals"]
+
+[tool.hatch.build.targets.sdist]
+# anchored paths: an unanchored "LICENSE" also matches files inside local venvs
+include = ["/src/caudals", "/tests", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE", "/pyproject.toml"]
+exclude = ["__pycache__", "*.pyc"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../testdata" = "testdata"  # the fixtures both SDKs' tests share
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning"]

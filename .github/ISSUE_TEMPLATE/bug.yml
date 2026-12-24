@@ -1,0 +1,16 @@
+name: Bug
+description: Something in an SDK or the command line does not work
+labels: [bug]
+body:
+  - type: dropdown
+    id: package
+    attributes: { label: Package, options: [Python, TypeScript, Command line] }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Version, description: "`caudals --version`, and your Python or Node.js version" }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: What happened, description: "The smallest code that shows it, what you expected and what you got. Remove API keys and personal data." }
+    validations: { required: true }

@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+
+import pytest
+
+from caudals import _config, cli
+from conftest import VALID_KEY
+
+DATASET = "4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b8c"
+EVALUATION = "c0ffee00-1111-4222-8333-444455556666"
+
+
+@pytest.fixture
+def run(api, capsys, monkeypatch):
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+
+    def invoke(*argv, stdin=None, key=VALID_KEY):
+        if stdin is not None:
+            monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+        args = list(argv)
+        if key and argv and argv[0] not in ("login", "logout"):
+            args += ["--api-key", key]
+        if argv and argv[0] != "logout":
+            args += ["--base-url", api.url]
+        code = cli.main(args)
+        out, err = capsys.readouterr()
+        return code, out, err
+
+    return invoke
+
+
+def test_help_and_version(capsys):
+    assert cli.main(["--help"]) == 0
+    assert "eval" in capsys.readouterr().out
+    assert cli.main(["--version"]) == 0
+    assert "caudals 0.1.0" in capsys.readouterr().out
+    assert cli.main([]) == 2
+    assert cli.main(["bogus"]) == 2
+
+
+def test_console_script_runs():
+    proc = subprocess.run([sys.executable, "-m", "caudals", "--help"], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0 and "traces" in proc.stdout
+
+
+def test_login_checks_the_key_and_saves_it_privately(run, api):
+    code, out, err = run("login", stdin=VALID_KEY + "\n", key=None)
+    assert code == 0, err
+    assert "Halvia" in err and "CI key" in err
+    assert VALID_KEY not in err and VALID_KEY not in out
+    path = _config.config_path()
+    assert json.loads(path.read_text())["api_key"] == VALID_KEY
+    assert json.loads(path.read_text())["base_url"] == api.url
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert api.calls("/v1/me")[0].headers["authorization"] == "Bearer " + VALID_KEY
+    # later commands use the saved key
+    code, out, _ = run("agents", key=None)
+    assert code == 0 and "patient-agent" in out
+    code, _, err = run("logout")
+    assert code == 0 and not path.exists()
+
+
+def test_login_rejects_a_bad_key(run):
+    code, _, err = run("login", stdin="caudals_sk_live_wrong\n", key=None)
+    assert code == 3
+    assert "401" in err
+    assert not _config.config_path().exists()
+
+
+def test_agents_table_and_json(run):
+    code, out, _ = run("agents")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0].split()[:3] == ["SLUG", "NAME", "STATUS"]
+    assert "patient-agent" in lines[1] and "79.0%" in lines[1]
+    code, out, _ = run("agents", "--json")
+    assert [a["slug"] for a in json.loads(out)] == ["patient-agent", "booking-agent"]
+
+
+def test_datasets_list_pull_push(run, api, tmp_path):
+    code, out, _ = run("datasets", "list", "--agent", "patient-agent")
+    assert code == 0 and "Patient safety" in out
+    target = tmp_path / "cases.jsonl"
+    code, _, err = run("datasets", "pull", "Patient safety", "--agent", "patient-agent", "-o", str(target))
+    assert code == 0 and "Wrote 4 cases" in err
+    cases = [json.loads(line) for line in target.read_text().splitlines()]
+    assert [c["key"] for c in cases] == ["C-101", "C-102", "C-112", "C-130"]
+    code, out, _ = run("datasets", "pull", DATASET, "--version", "1")
+    assert code == 0 and len(out.splitlines()) == 2
+    cases.append({"key": "C-140", "input": {"messages": [{"role": "user", "content": "Do you sell medicines?"}]}})
+    target.write_text("\n".join(json.dumps(c) for c in cases) + "\n")
+    code, _, err = run("datasets", "push", DATASET, str(target), "-m", "Add C-140")
+    assert code == 0 and "v3" in err and "5 cases" in err
+    pushed = api.calls("/v1/datasets/%s/versions" % DATASET, "POST")[0].body
+    assert pushed["message"] == "Add C-140" and len(pushed["cases"]) == 5
+
+
+def test_datasets_push_creates_with_create(run, api, tmp_path):
+    target = tmp_path / "new.jsonl"
+    target.write_text(json.dumps({"key": "B-1", "input": {"messages": [{"role": "user", "content": "Hi"}]}}) + "\n\n")
+    code, _, err = run("datasets", "push", "Booking basics", str(target), "-m", "First cases", "--agent", "booking-agent")
+    assert code == 3 and "--create" in err
+    code, _, err = run("datasets", "push", "Booking basics", str(target), "-m", "First cases", "--agent", "booking-agent", "--create")
+    assert code == 0 and "Created dataset Booking basics" in err
+
+
+def test_datasets_push_validates_the_file(run, tmp_path):
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('{"key": "x", "input": {}}\n{oops\n')
+    code, _, err = run("datasets", "push", DATASET, str(bad), "-m", "m")
+    assert code == 2 and "line 2" in err
+    code, _, err = run("datasets", "push", DATASET, str(tmp_path / "missing.jsonl"), "-m", "m")
+    assert code == 2
+    code, _, err = run("datasets", "push", DATASET, str(bad))
+    assert code == 2  # -m is required
+
+
+def test_eval_run_without_wait_prints_the_id(run, api):
+    code, out, err = run("eval", "run", "--agent", "patient-agent", "--dataset", "Patient safety")
+    assert code == 0
+    evaluation_id = out.strip()
+    assert api.evaluations[evaluation_id]["mode"] == "remote"
+    assert "Started evaluation" in err
+
+
+def test_eval_run_waits_and_applies_the_bar(run, api):
+    code, out, err = run("eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--min-pass-rate", "0.8", "--metric", "groundedness")
+    assert code == 1
+    assert "pass rate 50.0%" in out and "NOT MET" in out
+    assert "Status: queued" in err and "Status: completed" in err
+    body = api.calls("/v1/evaluations", "POST")[0].body
+    assert body == {"agent": "patient-agent", "dataset": DATASET, "metrics": ["groundedness"], "mode": "remote"}
+    code, out, _ = run("eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--min-pass-rate", "50%")
+    assert code == 0 and "passed" in out
+    code, out, _ = run("eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--wait", "--json")
+    assert code == 0 and json.loads(out)["status"] == "completed"
+
+
+def test_eval_run_still_running_at_the_timeout_fails_the_gate(run):
+    code, _, err = run("eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--wait", "--timeout", "0")
+    assert code == 1 and "is still queued" in err
+
+
+def test_eval_run_usage_errors(run):
+    assert run("eval", "run", "--agent", "patient-agent")[0] == 2
+    assert run("eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--min-pass-rate", "2")[0] == 2
+    assert run("eval")[0] == 2
+
+
+def test_results(run):
+    code, out, _ = run("results", EVALUATION)
+    assert code == 0
+    assert "pass rate 50.0%" in out
+    assert "C-112" in out and "partial" in out and "groundedness" in out
+    code, out, _ = run("results", EVALUATION, "--failed")
+    assert "C-101" not in out and "C-130" in out
+    code, out, _ = run("results", EVALUATION, "--json")
+    assert len(json.loads(out)["results"]) == 4
+
+
+def test_results_not_found(run):
+    code, _, err = run("results", "00000000-0000-4000-8000-000000000000")
+    assert code == 3 and "404 not_found" in err
+
+
+def test_traces_tail(run, api):
+    import caudals
+
+    code, out, err = run("traces", "tail", "--agent", "patient-agent", "--max-polls", "1")
+    assert code == 0
+    assert "4bf92f3577b34da6a3ce929d0e0e4736" in out and "I get dizzy" in out
+    caudals.init(api_key=VALID_KEY, base_url=api.url, agent="patient-agent", instrument=False)
+    with caudals.trace("later", input="Can I book for tomorrow?"):
+        pass
+    caudals.flush(5.0)
+    code, out, _ = run("traces", "tail", "--agent", "patient-agent", "--max-polls", "2", "--json")
+    lines = [json.loads(line) for line in out.splitlines()]
+    assert [t["name"] for t in lines] == ["answer", "later"]
+    polls = [c for c in api.calls("/v1/traces") if c.query.get("order") == "asc"]
+    assert polls and polls[-1].query["since"]
+
+
+def test_no_key_is_an_auth_error(run):
+    code, _, err = run("agents", key=None)
+    assert code == 3 and "caudals login" in err
+
+
+def test_network_error(capsys, sleeps):
+    code = cli.main(["agents", "--api-key", VALID_KEY, "--base-url", "http://127.0.0.1:9"])
+    assert code == 3
+    assert "Could not reach" in capsys.readouterr().err
