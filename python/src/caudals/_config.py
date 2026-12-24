@@ -42,9 +42,9 @@ def read_config_file() -> Dict[str, Any]:
         return {}
 
 
-def write_config_file(data: Dict[str, Any]) -> Path:
+def write_config_file(data: Dict[str, Any], path: Optional[Path] = None) -> Path:
     """Write the config file atomically with mode 0600 in a 0700 folder."""
-    path = config_path()
+    path = path or config_path()
     folder = path.parent
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:

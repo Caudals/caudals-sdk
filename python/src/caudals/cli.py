@@ -15,7 +15,8 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from ._client import CaudalsAPIError, CaudalsConnectionError, CaudalsError, Client, is_uuid
-from ._config import DEFAULT_BASE_URL, config_path, delete_config_file, read_config_file, write_config_file
+from ._config import DEFAULT_BASE_URL, config_path, delete_config_file, read_config_file, resolve_base_url, write_config_file
+from ._login import approve_in_browser
 from ._version import __version__
 
 EXIT_OK = 0
@@ -96,16 +97,16 @@ def _client(args: argparse.Namespace) -> Client:
 
 def cmd_login(args: argparse.Namespace) -> int:
     key = args.api_key
-    if not key:
-        if sys.stdin.isatty():
-            key = getpass.getpass("Caudals API key (Settings › API keys): ")
-        else:
-            key = sys.stdin.readline()
-    key = (key or "").strip()
-    if not key:
-        raise UsageError("No API key given.")
-    client = Client(api_key=key, base_url=args.base_url)
-    me = client.me() or {}
+    if key is None:
+        key, organization = approve_in_browser(resolve_base_url(args.base_url), _err)
+    else:
+        if key == "-":
+            key = getpass.getpass("Caudals API key: ") if sys.stdin.isatty() else sys.stdin.readline()
+        key = key.strip()
+        if not key:
+            raise UsageError("No API key given.")
+        org = (Client(api_key=key, base_url=args.base_url).me() or {}).get("organization") or {}
+        organization = org.get("name") or org.get("slug") or "Caudals"
     data = read_config_file()
     data["api_key"] = key
     if args.base_url and args.base_url.rstrip("/") != DEFAULT_BASE_URL:
@@ -113,13 +114,9 @@ def cmd_login(args: argparse.Namespace) -> int:
     else:
         data.pop("base_url", None)
     path = write_config_file(data)
-    org = me.get("organization") or {}
-    key_info = me.get("key") or {}
-    scopes = ", ".join(key_info.get("scopes") or []) or "none"
-    _err(
-        "Logged in to %s with key %r (scopes: %s). Saved to %s"
-        % (org.get("name") or org.get("slug") or "Caudals", key_info.get("name") or "API key", scopes, path)
-    )
+    _err("Connected to %s. The key is saved in %s" % (organization, path))
+    if os.environ.get("CAUDALS_API_KEY", key) != key:
+        _err("CAUDALS_API_KEY is set, and it wins over the saved key.")
     return EXIT_OK
 
 
@@ -446,7 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", default=None, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
-    login = commands.add_parser("login", parents=[common], help="save an API key after checking it")
+    login = commands.add_parser("login", parents=[common], help="approve this computer in the browser and save its key")
     login.set_defaults(func=cmd_login)
 
     logout = commands.add_parser("logout", parents=[common], help="remove the saved API key")

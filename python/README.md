@@ -28,8 +28,9 @@ pip install caudals
 
 ## Quickstart
 
-Get an API key in the Caudals app (*Settings › API keys*) and set it in
-`CAUDALS_API_KEY`, or run `caudals login` once. No account yet?
+Run `caudals login` once on your machine: it opens the browser, you approve,
+and the key is saved for you. In production and CI, create a key in the
+Caudals app (*Settings › API keys*) and set `CAUDALS_API_KEY`. No account yet?
 [Request access](https://v2.caudals.com/request-access).
 
 ```python
@@ -304,7 +305,7 @@ cancelled in Caudals.
 ## The `caudals` command
 
 ```bash
-caudals login                         # asks for an API key and checks it
+caudals login                         # approve in the browser, and the key is saved
 caudals agents
 caudals datasets list --agent patient-agent
 caudals datasets pull "Patient safety" --agent patient-agent -o cases.jsonl
@@ -322,6 +323,10 @@ evaluation id and returns. `--json` prints machine-readable output.
 Exit codes: 0 ok; 1 the evaluation is under the bar, failed, was cancelled
 or is still running at `--timeout`; 2 usage error; 3 API, authentication or
 network error.
+
+A coding agent can run `caudals login` for you: you approve in the browser and
+the key never goes through the chat. `caudals login --api-key -` takes a key
+you already have, hidden or from a pipe.
 
 The saved key lives in `~/.config/caudals/config.json`, readable by your
 user only. `CAUDALS_API_KEY` and `--api-key` override it.

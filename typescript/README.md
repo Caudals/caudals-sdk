@@ -16,7 +16,7 @@ Traces, feedback, agent configurations and evaluations in code for [Caudals](htt
 npm install caudals
 ```
 
-Set a key and the agent the traces belong to. `caudals login` saves the key in `~/.config/caudals/config.json` instead. No account yet? [Request access](https://v2.caudals.com/request-access).
+Run `npx caudals login` once on your machine: it opens the browser, you approve, and the key is saved in `~/.config/caudals/config.json`. In production and CI, set the key in the environment. The agent says whom the traces belong to. No account yet? [Request access](https://v2.caudals.com/request-access).
 
 ```bash
 export CAUDALS_API_KEY=caudals_sk_...
@@ -266,7 +266,7 @@ npx caudals traces tail --agent patient-agent
 npx caudals results <evaluation-id> --failed
 ```
 
-`login` asks for the key without echoing it (or reads it from a pipe), checks it and saves it with mode `0600`. Data goes to stdout and progress to stderr; `--json` prints JSON. Exit codes: `0` success, `1` an evaluation under `--min-pass-rate`, failed, cancelled or still running at `--timeout`, `2` a usage error, `3` an API, authentication or network error. The full list is in `caudals --help`.
+`login` opens Caudals in the browser, where you compare a code and approve, and saves the key with mode `0600`. A coding agent can run it for you: the key never goes through the chat. `login --api-key -` takes a key you already have, hidden or from a pipe. Data goes to stdout and progress to stderr; `--json` prints JSON. Exit codes: `0` success, `1` an evaluation under `--min-pass-rate`, failed, cancelled or still running at `--timeout`, `2` a usage error, `3` an API, authentication or network error. The full list is in `caudals --help`.
 
 ## API at a glance
 

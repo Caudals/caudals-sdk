@@ -6,10 +6,11 @@ import os
 import stat
 import subprocess
 import sys
+import time
 
 import pytest
 
-from caudals import _config, cli
+from caudals import _config, _login, cli
 from conftest import VALID_KEY
 
 DATASET = "4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b8c"
@@ -39,7 +40,7 @@ def test_help_and_version(capsys):
     assert cli.main(["--help"]) == 0
     assert "eval" in capsys.readouterr().out
     assert cli.main(["--version"]) == 0
-    assert "caudals 0.1.0" in capsys.readouterr().out
+    assert "caudals 0.2.0" in capsys.readouterr().out
     assert cli.main([]) == 2
     assert cli.main(["bogus"]) == 2
 
@@ -50,9 +51,9 @@ def test_console_script_runs():
 
 
 def test_login_checks_the_key_and_saves_it_privately(run, api):
-    code, out, err = run("login", stdin=VALID_KEY + "\n", key=None)
+    code, out, err = run("login", "--api-key", "-", stdin=VALID_KEY + "\n", key=None)
     assert code == 0, err
-    assert "Halvia" in err and "CI key" in err
+    assert "Connected to Halvia" in err
     assert VALID_KEY not in err and VALID_KEY not in out
     path = _config.config_path()
     assert json.loads(path.read_text())["api_key"] == VALID_KEY
@@ -68,10 +69,87 @@ def test_login_checks_the_key_and_saves_it_privately(run, api):
 
 
 def test_login_rejects_a_bad_key(run):
-    code, _, err = run("login", stdin="caudals_sk_live_wrong\n", key=None)
+    code, _, err = run("login", "--api-key", "-", stdin="caudals_sk_live_wrong\n", key=None)
     assert code == 3
     assert "401" in err
     assert not _config.config_path().exists()
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    pages = []
+    monkeypatch.setattr(_login, "open_browser", pages.append)
+    for name in ("CLAUDECODE", "AI_AGENT"):
+        monkeypatch.delenv(name, raising=False)
+    return pages
+
+
+def test_login_opens_the_browser_and_waits_for_the_approval(run, api, opened, monkeypatch):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    api.approvals = ["pending", "pending", "approved"]
+    code, out, err = run("login", key=None)
+    assert code == 0, err
+    assert opened == ["https://v2.caudals.com/approve/HLVT-2946"]
+    assert opened[0] in err and "shows the code HLVT-2946" in err and "Connected to Halvia" in err
+    assert VALID_KEY not in out + err and "device-" not in out + err
+    started = api.calls("/v1/login")[0]
+    assert started.body == {"client": "claude-code"} and "authorization" not in started.headers
+    assert json.loads(_config.config_path().read_text())["api_key"] == VALID_KEY
+    assert not _login._pending_path().exists()
+
+
+def test_login_continues_a_request_and_replaces_an_expired_one(run, api, opened, monkeypatch):
+    # The first one is cut while it waits, as a coding agent does with a slow command.
+    def cut(seconds):
+        raise KeyboardInterrupt
+
+    api.approvals = ["pending"]
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.time, "sleep", cut)
+        try:
+            run("login", key=None)
+        except KeyboardInterrupt:
+            pass
+    pending = _login._pending_path()
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(pending).st_mode) == 0o600
+    api.approvals = ["pending", "approved"]
+    code, _, err = run("login", key=None)
+    assert code == 0 and "HLVT-2946" in err
+    assert len(opened) == 1 and len(api.calls("/v1/login")) == 1
+
+    old = {"base_url": api.url, "device_code": "device-old", "user_code": "OLDC-2222", "verification_url": "https://v2.caudals.com/approve/OLDC-2222"}
+    pending.write_text(json.dumps({**old, "expires_at": (time.time() + 60) * 1000, "interval": 3}))
+    api.approvals = ["expired", "approved"]
+    code, _, err = run("login", key=None)
+    assert code == 0 and "OLDC-2222" not in err
+    assert len(api.calls("/v1/login")) == 2
+
+
+def test_login_saves_nothing_when_it_is_not_approved(run, api, opened):
+    api.approvals = ["denied"]
+    api.fail("/v1/login/token", 503, times=4)
+    code, _, err = run("login", key=None)
+    assert code == 3 and "not approved" in err
+    api.approvals = ["expired"]
+    code, _, err = run("login", key=None)
+    assert code == 3 and "in time" in err
+    assert not _config.config_path().exists() and not _login._pending_path().exists()
+
+
+@pytest.mark.parametrize(
+    "env, client",
+    [
+        ({"CODEX_THREAD_ID": "1"}, "codex"),
+        ({"GEMINI_CLI": "1"}, "gemini-cli"),
+        ({"CURSOR_AGENT": "1", "CLAUDECODE": "1"}, "claude-code"),
+        ({"AI_AGENT": "opencode_1.2"}, "opencode"),
+        ({"AI_AGENT": "somebody-else"}, "cli"),
+        ({}, "cli"),
+    ],
+)
+def test_login_names_the_coding_agent(env, client):
+    assert _login.running_agent(env) == client
 
 
 def test_agents_table_and_json(run):

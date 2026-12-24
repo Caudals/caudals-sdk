@@ -66,6 +66,8 @@ export interface MockApi {
   /** The next `times` requests to `path` answer `status` (with `Retry-After` when given). */
   failNext(path: string, status: number, options?: { retryAfter?: number | string; times?: number }): void;
   requestsTo(path: string, method?: string): RecordedRequest[];
+  /** What the browser approval answers each time the command line asks. The last one repeats. */
+  approvals: string[];
   /** Ingested objects of a type, merged by id as the API does. */
   stored(type: string): Map<string, Json>;
   reset(): void;
@@ -97,6 +99,7 @@ export async function startMockApi(): Promise<MockApi> {
   let datasets: Json[] = clone(fixtures.datasets);
   let datasetCases: Record<string, Record<string, Json[]>> = clone(fixtures.dataset_cases);
   const evaluations = new Map<string, EvaluationState>();
+  const approvals: string[] = [];
 
   const resetState = () => {
     requests.length = 0;
@@ -107,6 +110,7 @@ export async function startMockApi(): Promise<MockApi> {
     datasets = clone(fixtures.datasets);
     datasetCases = clone(fixtures.dataset_cases);
     evaluations.clear();
+    approvals.length = 0;
     for (const e of fixtures.evaluations) {
       evaluations.set(String(e.id), {
         evaluation: clone(e),
@@ -249,6 +253,16 @@ export async function startMockApi(): Promise<MockApi> {
       const extra: Record<string, string> = failure.retryAfter !== undefined ? { "Retry-After": failure.retryAfter } : {};
       const code = failure.status === 429 ? "rate_limited" : failure.status === 503 ? "unavailable" : failure.status >= 500 ? "internal" : "invalid_request";
       return error(res, failure.status, code, `injected ${failure.status}`, [], extra);
+    }
+
+    // Signing in through the browser needs no key.
+    if (method === "POST" && path === "/v1/login") {
+      const code = `HLVT-${2946 + requests.filter((r) => r.path === path).length - 1}`;
+      return send(res, 201, { device_code: `device-${code}`, user_code: code, verification_url: `https://v2.caudals.com/approve/${code}`, expires_in: 600, interval: 3 });
+    }
+    if (method === "POST" && path === "/v1/login/token") {
+      const status = (approvals.length > 1 ? approvals.shift() : approvals[0]) ?? "pending";
+      return send(res, 200, status === "approved" ? { status, api_key: TEST_KEY, organization: fixtures.me.organization } : { status });
     }
 
     const auth = headers.authorization?.startsWith("Bearer ") ? headers.authorization.slice(7) : headers["x-caudals-api-key"];
@@ -512,6 +526,7 @@ export async function startMockApi(): Promise<MockApi> {
       }
       failures.set(path, list);
     },
+    approvals,
     requestsTo(path, method) {
       return requests.filter((r) => r.path === path && (!method || r.method === method));
     },

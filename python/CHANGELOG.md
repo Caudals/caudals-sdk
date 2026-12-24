@@ -4,6 +4,15 @@ All notable changes to the `caudals` Python package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
+## 0.2.0 (2026-12-24)
+
+- `caudals login` signs in through the browser: it opens a page, you compare a
+  code and approve, and the key is saved without anybody seeing or copying it.
+  If the command is stopped while it waits, running it again continues the same
+  request.
+- `caudals login --api-key -` asks for a key you already have, hidden, or reads
+  it from a pipe. Before, `caudals login` did this without the option.
+
 ## 0.1.0 (2026-12-24)
 
 First release.
