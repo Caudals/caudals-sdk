@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { runCli, type CliIO } from "./run.js";
 
 /** Reads a line from the terminal without echoing it; reads stdin whole when it is not a terminal. */
@@ -39,6 +40,14 @@ function readSecret(prompt: string): Promise<string> {
   });
 }
 
+/** Best effort: the address is printed too, so without a screen, or over SSH, the person opens it on another computer. */
+function openUrl(url: string): void {
+  const { env, platform } = process;
+  if (env.SSH_CONNECTION || (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY)) return;
+  const [command, args] = platform === "darwin" ? ["open", [url]] : platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", url]] : ["xdg-open", [url]];
+  spawn(command, args as string[], { stdio: "ignore", detached: true }).on("error", () => undefined).unref();
+}
+
 const io: CliIO = {
   stdout: (text) => {
     process.stdout.write(text);
@@ -48,6 +57,7 @@ const io: CliIO = {
   },
   env: process.env,
   readSecret,
+  openUrl,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 

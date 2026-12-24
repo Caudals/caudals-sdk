@@ -34,9 +34,9 @@ function io(env: Record<string, string | undefined>, extra: Partial<CliIO> & { o
   return { cli, out, err, sleeps };
 }
 
-async function caudals(args: string[], options: { env?: Record<string, string | undefined>; readSecret?: () => Promise<string>; onSleep?: (n: number) => void | Promise<void> } = {}): Promise<Run> {
+async function caudals(args: string[], options: { env?: Record<string, string | undefined>; readSecret?: () => Promise<string>; onSleep?: (n: number) => void | Promise<void>; openUrl?: (url: string) => void } = {}): Promise<Run> {
   const env = { CAUDALS_CONFIG: join(tempDir(), "caudals", "config.json"), CAUDALS_API_KEY: TEST_KEY, CAUDALS_BASE_URL: h.api.url, ...options.env };
-  const { cli, out, err, sleeps } = io(env, { ...(options.readSecret ? { readSecret: options.readSecret } : {}), onSleep: options.onSleep });
+  const { cli, out, err, sleeps } = io(env, { ...(options.readSecret ? { readSecret: options.readSecret } : {}), onSleep: options.onSleep, ...(options.openUrl ? { openUrl: options.openUrl } : {}) });
   const code = await runCli(args, cli);
   return { code, stdout: out.join(""), stderr: err.join(""), sleeps };
 }
@@ -58,7 +58,7 @@ describe("caudals CLI", () => {
       const dir = join(tempDir(), "caudals");
       const config = join(dir, "config.json");
       let prompted = "";
-      const run = await caudals(["login"], {
+      const run = await caudals(["login", "--api-key", "-"], {
         env: { CAUDALS_CONFIG: config, CAUDALS_API_KEY: undefined },
         readSecret: async () => {
           prompted = "yes";
@@ -67,7 +67,7 @@ describe("caudals CLI", () => {
       });
       expect(run.code).toBe(0);
       expect(prompted).toBe("yes");
-      expect(run.stdout).toContain('Logged in to Halvia with the key "CI key"');
+      expect(run.stdout).toContain("Connected to Halvia");
       expect(run.stdout).not.toContain(TEST_KEY);
       expect(JSON.parse(readFileSync(config, "utf8"))).toEqual({ api_key: TEST_KEY, base_url: h.api.url });
       // Windows has no file modes; the user profile keeps the file private there.
@@ -95,8 +95,65 @@ describe("caudals CLI", () => {
       expect(existsSync(config)).toBe(false);
     });
 
+    it("opens the browser, waits for the approval and saves the key without showing it", async () => {
+      const config = join(tempDir(), "caudals", "config.json");
+      h.api.approvals.push("pending", "pending", "approved");
+      const opened: string[] = [];
+      const run = await caudals(["login"], { env: { CAUDALS_CONFIG: config, CAUDALS_API_KEY: undefined, CLAUDECODE: "1" }, openUrl: (url) => void opened.push(url) });
+      expect(run).toMatchObject({ code: 0, sleeps: [3000, 3000, 3000] });
+      expect(opened).toEqual(["https://v2.caudals.com/approve/HLVT-2946"]);
+      expect(run.stderr).toContain("https://v2.caudals.com/approve/HLVT-2946");
+      expect(run.stderr).toContain("shows the code HLVT-2946");
+      expect(run.stdout).toContain("Connected to Halvia");
+      expect(run.stdout + run.stderr).not.toContain(TEST_KEY);
+      expect(run.stdout + run.stderr).not.toContain("device-");
+      expect(h.api.requestsTo("/v1/login")[0]).toMatchObject({ body: { client: "claude-code" } });
+      expect(h.api.requestsTo("/v1/login")[0].headers.authorization).toBeUndefined();
+      expect(JSON.parse(readFileSync(config, "utf8"))).toMatchObject({ api_key: TEST_KEY });
+      expect(existsSync(`${config}.login`)).toBe(false);
+    });
+
+    it("continues a request when it runs again, and starts another once that one expired", async () => {
+      const config = join(tempDir(), "config.json");
+      const env = { CAUDALS_CONFIG: config, CAUDALS_API_KEY: undefined };
+      // The first one is cut while it waits, as a coding agent does with a slow command.
+      h.api.approvals.push("pending");
+      await caudals(["login"], { env, onSleep: () => { throw new Error("cut"); } });
+      if (process.platform !== "win32") expect(statSync(`${config}.login`).mode & 0o777).toBe(0o600);
+      h.api.approvals.splice(0, 1, "pending", "approved");
+      const opened: string[] = [];
+      const again = await caudals(["login"], { env, openUrl: (url) => void opened.push(url) });
+      expect(again.code).toBe(0);
+      expect(again.stderr).toContain("HLVT-2946");
+      expect(opened).toEqual([]);
+      expect(h.api.requestsTo("/v1/login")).toHaveLength(1);
+
+      writeFileSync(`${config}.login`, JSON.stringify({ base_url: h.api.url, device_code: "device-old", user_code: "OLDC-2222", verification_url: "https://v2.caudals.com/approve/OLDC-2222", expires_at: Date.now() + 60_000, interval: 3 }));
+      h.api.approvals.splice(0, 1, "expired", "approved");
+      const fresh = await caudals(["login"], { env });
+      expect(fresh.code).toBe(0);
+      expect(fresh.stderr).not.toContain("OLDC-2222");
+      expect(h.api.requestsTo("/v1/login")).toHaveLength(2);
+    });
+
+    it("saves nothing when it is not approved, and goes on through a cut in the network", async () => {
+      const config = join(tempDir(), "config.json");
+      const env = { CAUDALS_CONFIG: config, CAUDALS_API_KEY: undefined };
+      h.api.approvals.push("denied");
+      h.api.failNext("/v1/login/token", 503, { times: 4 });
+      const denied = await caudals(["login"], { env });
+      expect(denied.code).toBe(3);
+      expect(denied.stderr).toContain("not approved");
+      h.api.approvals.splice(0, 1, "expired");
+      const late = await caudals(["login"], { env });
+      expect(late.code).toBe(3);
+      expect(late.stderr).toContain("in time");
+      expect(existsSync(config)).toBe(false);
+      expect(existsSync(`${config}.login`)).toBe(false);
+    });
+
     it("needs a key", async () => {
-      const run = await caudals(["login"], { env: { CAUDALS_API_KEY: undefined } });
+      const run = await caudals(["login", "--api-key", "-"], { env: { CAUDALS_API_KEY: undefined } });
       expect(run.code).toBe(2);
       const agents = await caudals(["agents"], { env: { CAUDALS_API_KEY: undefined } });
       expect(agents.code).toBe(3);

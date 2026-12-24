@@ -6,6 +6,7 @@ import type { Transport } from "../http.js";
 import { VERSION, DEFAULT_BASE_URL } from "../version.js";
 import { bool, list, parseArgs, positiveInteger, positiveNumber, str, UsageError, type FlagSpec, type Parsed } from "./args.js";
 import { json, percent, short, table } from "./format.js";
+import { approveInBrowser } from "./login.js";
 
 export const EXIT_OK = 0;
 export const EXIT_EVALUATION = 1;
@@ -16,8 +17,10 @@ export interface CliIO {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   env: Record<string, string | undefined>;
-  /** Reads a secret without echoing it (the login prompt). */
+  /** Reads a secret without echoing it (`login --api-key -`). */
   readSecret: (prompt: string) => Promise<string>;
+  /** Opens a page in the person's browser, when there is one. */
+  openUrl?: (url: string) => void;
   sleep: (ms: number) => Promise<void>;
   /** For tests: replaces the HTTP transport. */
   transport?: Transport;
@@ -34,7 +37,8 @@ const HELP = `caudals ${VERSION}: the Caudals command line
 Usage: caudals <command> [options]
 
 Commands:
-  login [--api-key KEY]                       Save an API key (asks for it, hidden, when not given)
+  login                                       Approve this computer in the browser and save its key
+  login --api-key KEY                         Save a key you already have (- asks for it, hidden)
   logout                                      Remove the saved key
   agents [--json]                             List agents
   datasets list [--agent A] [--json]          List datasets
@@ -106,19 +110,25 @@ function noExtra(parsed: Parsed, count: number, usage: string): void {
 async function login(argv: string[], io: CliIO): Promise<number> {
   const parsed = parse(argv, {});
   noExtra(parsed, 0, "caudals login [--api-key KEY]");
-  let key = str(parsed, "api-key") ?? "";
-  if (!key) key = (await io.readSecret("Caudals API key: ")).trim();
-  if (!key) throw new UsageError("no API key given");
   const path = configFilePath(io.env);
   const saved = readConfigFile(path);
-  const baseUrl = resolveCredentials({ apiKey: key, baseUrl: str(parsed, "base-url") }, io.env).baseUrl;
-  const client = new CaudalsClient({ apiKey: key, baseUrl, transport: io.transport, retry: { sleep: io.sleep } });
-  const me = await client.me();
+  const baseUrl = resolveCredentials({ apiKey: "-", baseUrl: str(parsed, "base-url") }, io.env).baseUrl;
+  let key = str(parsed, "api-key");
+  let organization: string;
+  if (key === undefined) {
+    ({ apiKey: key, organization } = await approveInBrowser(io, baseUrl));
+  } else {
+    if (key === "-") key = (await io.readSecret("Caudals API key: ")).trim();
+    if (!key) throw new UsageError("no API key given");
+    const me = await new CaudalsClient({ apiKey: key, baseUrl, transport: io.transport, retry: { sleep: io.sleep } }).me();
+    organization = me.organization?.name ?? "Caudals";
+  }
   const config = { ...saved, api_key: key } as Record<string, unknown>;
   if (baseUrl !== DEFAULT_BASE_URL) config.base_url = baseUrl;
   else delete config.base_url;
   writeConfigFile(config, path);
-  io.stdout(`Logged in to ${me.organization?.name ?? "Caudals"} with the key "${me.key?.name ?? "unnamed"}". Saved to ${path}\n`);
+  io.stdout(`Connected to ${organization}. The key is saved in ${path}\n`);
+  if (io.env.CAUDALS_API_KEY && io.env.CAUDALS_API_KEY !== key) io.stderr("CAUDALS_API_KEY is set, and it wins over the saved key.\n");
   return EXIT_OK;
 }
 

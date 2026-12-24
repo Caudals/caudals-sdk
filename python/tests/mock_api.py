@@ -94,6 +94,8 @@ class MockAPI:
         self.reads: Dict[str, int] = defaultdict(int)
         self.otlp: List[Recorded] = []
         self._counter = 0
+        # What the browser approval answers each time the command line asks. The last one repeats.
+        self.approvals: List[str] = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler_class())
         self.server.daemon_threads = True
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
@@ -197,7 +199,8 @@ class MockAPI:
             if failure is not None:
                 status, retry_after = failure
                 raise ApiError(status, "Injected failure", headers={"Retry-After": retry_after} if retry_after else None)
-            self._authenticate(path, headers)
+            if not path.startswith("/v1/login"):  # signing in through the browser needs no key
+                self._authenticate(path, headers)
             if decode_error:
                 raise decode_error
             key = headers.get("idempotency-key")
@@ -236,6 +239,21 @@ class MockAPI:
         if not parts or parts[0] != "v1":
             raise ApiError(404, "No route for %s" % path)
         parts = parts[1:]
+        if parts == ["login"] and method == "POST":
+            code = "HLVT-%d" % (2945 + len(self.calls("/v1/login")))
+            return 201, {
+                "device_code": "device-" + code,
+                "user_code": code,
+                "verification_url": "https://v2.caudals.com/approve/" + code,
+                "expires_in": 600,
+                "interval": 3,
+            }
+        if parts == ["login", "token"] and method == "POST":
+            with self.lock:
+                status = (self.approvals.pop(0) if len(self.approvals) > 1 else self.approvals[0]) if self.approvals else "pending"
+            if status != "approved":
+                return 200, {"status": status}
+            return 200, {"status": status, "api_key": VALID_KEY, "organization": self.fixtures["me"]["organization"]}
         head = parts[0] if parts else ""
         if head == "ingest" and method == "POST":
             return self._ingest(body)
