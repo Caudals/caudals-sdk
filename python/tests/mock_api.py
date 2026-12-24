@@ -244,7 +244,7 @@ class MockAPI:
             return 201, {
                 "device_code": "device-" + code,
                 "user_code": code,
-                "verification_url": "https://v2.caudals.com/approve/" + code,
+                "verification_url": "https://app.caudals.com/approve/" + code,
                 "expires_in": 600,
                 "interval": 3,
             }

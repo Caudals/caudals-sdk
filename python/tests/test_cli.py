@@ -89,7 +89,7 @@ def test_login_opens_the_browser_and_waits_for_the_approval(run, api, opened, mo
     api.approvals = ["pending", "pending", "approved"]
     code, out, err = run("login", key=None)
     assert code == 0, err
-    assert opened == ["https://v2.caudals.com/approve/HLVT-2946"]
+    assert opened == ["https://app.caudals.com/approve/HLVT-2946"]
     assert opened[0] in err and "shows the code HLVT-2946" in err and "Connected to Halvia" in err
     assert VALID_KEY not in out + err and "device-" not in out + err
     started = api.calls("/v1/login")[0]
@@ -118,7 +118,7 @@ def test_login_continues_a_request_and_replaces_an_expired_one(run, api, opened,
     assert code == 0 and "HLVT-2946" in err
     assert len(opened) == 1 and len(api.calls("/v1/login")) == 1
 
-    old = {"base_url": api.url, "device_code": "device-old", "user_code": "OLDC-2222", "verification_url": "https://v2.caudals.com/approve/OLDC-2222"}
+    old = {"base_url": api.url, "device_code": "device-old", "user_code": "OLDC-2222", "verification_url": "https://app.caudals.com/approve/OLDC-2222"}
     pending.write_text(json.dumps({**old, "expires_at": (time.time() + 60) * 1000, "interval": 3}))
     api.approvals = ["expired", "approved"]
     code, _, err = run("login", key=None)

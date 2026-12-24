@@ -101,8 +101,8 @@ describe("caudals CLI", () => {
       const opened: string[] = [];
       const run = await caudals(["login"], { env: { CAUDALS_CONFIG: config, CAUDALS_API_KEY: undefined, CLAUDECODE: "1" }, openUrl: (url) => void opened.push(url) });
       expect(run).toMatchObject({ code: 0, sleeps: [3000, 3000, 3000] });
-      expect(opened).toEqual(["https://v2.caudals.com/approve/HLVT-2946"]);
-      expect(run.stderr).toContain("https://v2.caudals.com/approve/HLVT-2946");
+      expect(opened).toEqual(["https://app.caudals.com/approve/HLVT-2946"]);
+      expect(run.stderr).toContain("https://app.caudals.com/approve/HLVT-2946");
       expect(run.stderr).toContain("shows the code HLVT-2946");
       expect(run.stdout).toContain("Connected to Halvia");
       expect(run.stdout + run.stderr).not.toContain(TEST_KEY);
@@ -128,7 +128,7 @@ describe("caudals CLI", () => {
       expect(opened).toEqual([]);
       expect(h.api.requestsTo("/v1/login")).toHaveLength(1);
 
-      writeFileSync(`${config}.login`, JSON.stringify({ base_url: h.api.url, device_code: "device-old", user_code: "OLDC-2222", verification_url: "https://v2.caudals.com/approve/OLDC-2222", expires_at: Date.now() + 60_000, interval: 3 }));
+      writeFileSync(`${config}.login`, JSON.stringify({ base_url: h.api.url, device_code: "device-old", user_code: "OLDC-2222", verification_url: "https://app.caudals.com/approve/OLDC-2222", expires_at: Date.now() + 60_000, interval: 3 }));
       h.api.approvals.splice(0, 1, "expired", "approved");
       const fresh = await caudals(["login"], { env });
       expect(fresh.code).toBe(0);
