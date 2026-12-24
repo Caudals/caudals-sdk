@@ -31,7 +31,7 @@ pip install caudals
 Run `caudals login` once on your machine: it opens the browser, you approve,
 and the key is saved for you. In production and CI, create a key in the
 Caudals app (*Settings › API keys*) and set `CAUDALS_API_KEY`. No account yet?
-[Request access](https://v2.caudals.com/request-access).
+[Request access](https://app.caudals.com/request-access).
 
 ```python
 import caudals

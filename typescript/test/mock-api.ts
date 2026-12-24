@@ -258,7 +258,7 @@ export async function startMockApi(): Promise<MockApi> {
     // Signing in through the browser needs no key.
     if (method === "POST" && path === "/v1/login") {
       const code = `HLVT-${2946 + requests.filter((r) => r.path === path).length - 1}`;
-      return send(res, 201, { device_code: `device-${code}`, user_code: code, verification_url: `https://v2.caudals.com/approve/${code}`, expires_in: 600, interval: 3 });
+      return send(res, 201, { device_code: `device-${code}`, user_code: code, verification_url: `https://app.caudals.com/approve/${code}`, expires_in: 600, interval: 3 });
     }
     if (method === "POST" && path === "/v1/login/token") {
       const status = (approvals.length > 1 ? approvals.shift() : approvals[0]) ?? "pending";

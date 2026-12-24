@@ -37,7 +37,7 @@ They have no runtime dependencies, and tracing never raises into your applicatio
 | Python | `pip install caudals` | Python 3.9 or later | [python/](python/README.md) |
 | TypeScript | `npm install caudals` | Node.js 18 or later, ESM and CommonJS | [typescript/](typescript/README.md) |
 
-Both install the [`caudals` command](https://docs.caudals.com/cli). You need an API key from a Caudals organization: [request access](https://v2.caudals.com/request-access) if you do not have one.
+Both install the [`caudals` command](https://docs.caudals.com/cli). You need an API key from a Caudals organization: [request access](https://app.caudals.com/request-access) if you do not have one.
 
 ```bash
 export CAUDALS_API_KEY=caudals_sk_...

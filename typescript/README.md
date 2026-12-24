@@ -16,7 +16,7 @@ Traces, feedback, agent configurations and evaluations in code for [Caudals](htt
 npm install caudals
 ```
 
-Run `npx caudals login` once on your machine: it opens the browser, you approve, and the key is saved in `~/.config/caudals/config.json`. In production and CI, set the key in the environment. The agent says whom the traces belong to. No account yet? [Request access](https://v2.caudals.com/request-access).
+Run `npx caudals login` once on your machine: it opens the browser, you approve, and the key is saved in `~/.config/caudals/config.json`. In production and CI, set the key in the environment. The agent says whom the traces belong to. No account yet? [Request access](https://app.caudals.com/request-access).
 
 ```bash
 export CAUDALS_API_KEY=caudals_sk_...
