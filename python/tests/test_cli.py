@@ -57,7 +57,8 @@ def test_login_checks_the_key_and_saves_it_privately(run, api):
     path = _config.config_path()
     assert json.loads(path.read_text())["api_key"] == VALID_KEY
     assert json.loads(path.read_text())["base_url"] == api.url
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert api.calls("/v1/me")[0].headers["authorization"] == "Bearer " + VALID_KEY
     # later commands use the saved key
     code, out, _ = run("agents", key=None)

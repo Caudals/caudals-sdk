@@ -660,7 +660,7 @@ async def aevaluate(
         evaluation = await asyncio.to_thread(api.get_evaluation, evaluation_id)
         if evaluation.get("status") in TERMINAL:
             break
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             raise CaudalsError(
                 "Timed out after %ds waiting for evaluation %s (status %s): %s"
                 % (timeout, evaluation_id, evaluation.get("status"), evaluation.get("url") or "")

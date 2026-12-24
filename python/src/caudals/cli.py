@@ -251,7 +251,7 @@ def wait_for(client: Client, evaluation_id: str, timeout: float, interval: float
             last_status = status
         if status in TERMINAL:
             return evaluation
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             raise StillRunning("Timed out after %ds; evaluation %s is still %s" % (timeout, evaluation_id, status))
         time.sleep(interval)
         interval = min(interval * 1.5, 10.0)

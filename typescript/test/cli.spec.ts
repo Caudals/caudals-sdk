@@ -69,8 +69,11 @@ describe("caudals CLI", () => {
       expect(run.stdout).toContain('Logged in to Halvia with the key "CI key"');
       expect(run.stdout).not.toContain(TEST_KEY);
       expect(JSON.parse(readFileSync(config, "utf8"))).toEqual({ api_key: TEST_KEY, base_url: h.api.url });
-      expect(statSync(config).mode & 0o777).toBe(0o600);
-      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      // Windows has no file modes; the user profile keeps the file private there.
+      if (process.platform !== "win32") {
+        expect(statSync(config).mode & 0o777).toBe(0o600);
+        expect(statSync(dir).mode & 0o777).toBe(0o700);
+      }
       expect(h.api.requestsTo("/v1/me")[0].headers.authorization).toBe(`Bearer ${TEST_KEY}`);
 
       // The saved key is used when no other is given.

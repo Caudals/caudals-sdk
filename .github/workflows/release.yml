@@ -50,7 +50,9 @@ jobs:
           grep -q "VERSION = \"${GITHUB_REF_NAME#typescript-v}\"" src/version.ts
           npm ci --no-audit --no-fund
           npm run typecheck && npm test
-          npm publish
+          # npm needs a package to exist before it trusts this workflow, so 0.1.0 is published by hand.
+          version="${GITHUB_REF_NAME#typescript-v}"
+          if [ "$(npm view "caudals@$version" version 2> /dev/null)" = "$version" ]; then echo "$version is already on npm"; else npm publish; fi
 
   notes:
     needs: [python, typescript]

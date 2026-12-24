@@ -18,8 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         include:
+          - { os: ubuntu-24.04, python: "3.9" } # not built for newer images
           - { os: windows-latest, python: "3.12" }
           - { os: macos-latest, python: "3.12" }
     runs-on: ${{ matrix.os }}
@@ -91,7 +92,7 @@ jobs:
 
   # The packages as they are published, installed on the oldest supported runtimes.
   packages:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # the newest image with Python 3.9
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

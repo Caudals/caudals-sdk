@@ -183,8 +183,9 @@ def test_arguments_beat_environment_beat_config_file(api, monkeypatch):
 
 def test_config_file_is_private(tmp_path):
     path = _config.write_config_file({"api_key": "caudals_sk_test_secret"})
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
-    assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
+    if os.name == "posix":  # Windows has no file modes; the user profile keeps it private
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
     assert _config.read_config_file() == {"api_key": "caudals_sk_test_secret"}
     assert _config.delete_config_file() is True
     assert _config.delete_config_file() is False
