@@ -1,5 +1,5 @@
 /** The SDK's version, sent in every ingest envelope and User-Agent. */
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 /** The SDK's name in the ingest envelope (`sdk.name`). */
 export const SDK_NAME = "caudals-typescript";

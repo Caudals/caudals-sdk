@@ -4,6 +4,11 @@ All notable changes to the `caudals` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
+## 0.1.1 (2026-12-24)
+
+- Published from GitHub Actions with a provenance statement, so npm shows the
+  commit and the workflow each file was built from. No change in the code.
+
 ## 0.1.0 (2026-12-24)
 
 First release.

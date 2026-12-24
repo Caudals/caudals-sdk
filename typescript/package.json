@@ -1,6 +1,6 @@
 {
   "name": "caudals",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Caudals SDK and CLI for TypeScript: trace AI agents, log production feedback and run evaluations in code and CI.",
   "license": "Apache-2.0",
   "type": "module",
