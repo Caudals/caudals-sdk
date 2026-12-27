@@ -42,6 +42,8 @@ They have no runtime dependencies, and tracing never raises into your applicatio
 | C# | From the [releases](https://github.com/Caudals/caudals-sdk/releases) | .NET 8 or later | [dotnet/](dotnet/README.md) |
 | Ruby | From this repository, with Bundler | Ruby 3.0 or later | [ruby/](ruby/README.md) |
 
+Agents, rules and alerts can also live next to your infrastructure, with the [Terraform provider](terraform/README.md).
+
 Python and TypeScript do everything on this page and install the [`caudals` command](https://docs.caudals.com/cli). Go, Java, C# and Ruby send traces and feedback and call the whole API; they do not record the calls to other libraries by themselves. You need an API key from a Caudals organization: [request access](https://app.caudals.com/request-access) if you do not have one.
 
 ```bash

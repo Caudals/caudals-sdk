@@ -27,6 +27,12 @@ cd dotnet && dotnet test test
 cd ruby && ruby test/caudals_test.rb
 ```
 
+The provider of Terraform has its own mock, and runs the `terraform` you have:
+
+```bash
+cd terraform && TF_ACC=1 go test ./...
+```
+
 The tests against the real libraries skip themselves when a library is not installed. To run them, install the extras in Python (`pip install -e ".[dev,openai,anthropic,langgraph]"`), or in TypeScript:
 
 ```bash

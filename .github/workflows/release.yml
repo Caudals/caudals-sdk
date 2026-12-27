@@ -3,12 +3,13 @@ name: Release
 # A tag publishes one package: python-v0.1.0 to PyPI, typescript-v0.1.0 to npm. Both registries trust this workflow by
 # its identity, so there is no publishing token to keep or to leak.
 #
-# Go reads the repository itself, at go/v0.1.0. The packages of java-v0.1.0, dotnet-v0.1.0 and ruby-v0.1.0 go in the
-# release of GitHub, because they are not in Maven Central, NuGet and RubyGems yet.
+# Go reads the repository itself, at go/v0.1.0. The packages of java-v0.1.0, dotnet-v0.1.0, ruby-v0.1.0 and
+# terraform-v0.1.0 go in the release of GitHub, because they are not in Maven Central, NuGet, RubyGems and the
+# Terraform Registry yet. Push one tag at a time: GitHub starts nothing when more than three arrive together.
 
 on:
   push:
-    tags: ["python-v*", "typescript-v*", "go/v*", "java-v*", "dotnet-v*", "ruby-v*"]
+    tags: ["python-v*", "typescript-v*", "go/v*", "java-v*", "dotnet-v*", "ruby-v*", "terraform-v*"]
 
 permissions:
   contents: read
@@ -120,8 +121,22 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: package, path: "ruby/*.gem", if-no-files-found: error, retention-days: 1 }
 
+  terraform:
+    if: startsWith(github.ref_name, 'terraform-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: stable, cache: false }
+      - working-directory: terraform
+        run: ./package.sh "${GITHUB_REF_NAME#terraform-v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package, path: "terraform/dist/*", if-no-files-found: error, retention-days: 1 }
+
   notes:
-    needs: [python, typescript, go, java, dotnet, ruby]
+    needs: [python, typescript, go, java, dotnet, ruby, terraform]
     if: always() && !failure() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -130,7 +145,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: startsWith(github.ref_name, 'java-') || startsWith(github.ref_name, 'dotnet-') || startsWith(github.ref_name, 'ruby-')
+        if: startsWith(github.ref_name, 'java-') || startsWith(github.ref_name, 'dotnet-') || startsWith(github.ref_name, 'ruby-') || startsWith(github.ref_name, 'terraform-')
         with: { name: package, path: /tmp/package }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
