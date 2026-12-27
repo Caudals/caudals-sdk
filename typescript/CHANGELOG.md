@@ -4,6 +4,22 @@ All notable changes to the `caudals` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.0 (2026-12-27)
+
+- `playground()` offers a function to the playground of Caudals, and
+  `caudals serve` leaves it running: people ask it questions and change its
+  parameters from there, and nothing on your computer is open to the internet.
+- The command line reaches the whole API. `caudals issues`, `versions`, `rules`,
+  `documents`, `metrics`, `evaluations`, `topics`, `users`, `questions`,
+  `alerts`, `automations` and `dashboards` have a `list`, and issues can be
+  read, closed and opened again.
+- `caudals release` puts a version live when it meets the conditions of its
+  agent. With `--check` it only says whether it can, for CI.
+- `caudals api GET /agents/patient-agent/topics` calls any endpoint and prints
+  its answer, with JSON, files and pages.
+- `caudals run` is the same as `caudals eval run`.
+- `CaudalsClient.request` can send a file with `content` and `contentType`.
+
 ## 0.2.0 (2026-12-24)
 
 - `caudals login` signs in through the browser: it opens a page, you compare a

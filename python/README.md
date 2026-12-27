@@ -302,6 +302,43 @@ The result has `pass_rate`, `counts`, `by_risk`, `url`, `results` (one
 `failures` and `summary()`. If the run is interrupted the evaluation is
 cancelled in Caudals.
 
+## Run your program from the playground
+
+Put `@caudals.playground` on a function, and your team can ask it questions and
+change its parameters from [the playground](https://docs.caudals.com/guides/playground-programs),
+beside the versions you already have.
+
+```python
+from typing import Literal
+
+import caudals
+
+@caudals.playground
+def booking_flow(question: str, retries: bool = True, tone: Literal["short", "warm"] = "short"):
+    """Books a visit, with or without retries."""
+    return my_agent.reply(question, retries=retries, tone=tone)
+```
+
+```bash
+caudals serve my_agent.py --agent patient-agent
+```
+
+Leave it running. It asks Caudals for questions and sends the answers back, so
+nothing on your computer is open to the internet and your keys stay in it.
+Every answer is also a trace of the `development` environment.
+
+The first argument is what the person wrote, or the whole conversation when it
+is called `messages`. An argument called `conversation` gets an id that is the
+same in every message of a conversation. The others are what people can change:
+`bool`, `int`, `float`, `str`, `Literal[...]` or an `Enum` of texts. Any other
+argument needs a default. The function may be async, and returns what an agent of
+`evaluate` returns; with a dict, `context` and `tool_calls` go to the metrics
+that read them. An answer may take 120 seconds, or up to 600 with
+`@caudals.playground(timeout=600)`.
+
+`--name` says what to call this computer, and `--at-once` how many questions it
+answers at the same time (4).
+
 ## The `caudals` command
 
 ```bash
@@ -313,7 +350,19 @@ caudals datasets push "Patient safety" cases.jsonl -m "Add 12 billing cases" --a
 caudals eval run --agent patient-agent --dataset "Patient safety" --wait --min-pass-rate 0.8
 caudals results <evaluation-id> --failed
 caudals traces tail --agent patient-agent
+caudals issues list --agent patient-agent
+caudals release --agent patient-agent --version 15 --check
+caudals serve my_agent.py --agent patient-agent
+caudals api GET /agents/patient-agent/topics
 ```
+
+`<thing> list` works for agents, versions, rules, documents, datasets, metrics,
+evaluations, issues, topics, users, questions, alerts, automations and
+dashboards. `release` puts a version live when it meets the conditions of its
+agent, and exits 1 when it does not; with `--check` it only says so. `api`
+calls any endpoint of [the API](https://docs.caudals.com/api): `-q name=value`
+for the query, `-d` for JSON (or `@file`, or `-`), `--file` for a document, and
+`--all` to follow every page.
 
 `eval run` asks Caudals to run the evaluation against the agent's
 registered connection (remote mode); without `--wait` it prints the
@@ -321,7 +370,7 @@ evaluation id and returns. `--json` prints machine-readable output.
 `python -m caudals` works too.
 
 Exit codes: 0 ok; 1 the evaluation is under the bar, failed, was cancelled
-or is still running at `--timeout`; 2 usage error; 3 API, authentication or
+or is still running at `--timeout`, or the version cannot go live; 2 usage error; 3 API, authentication or
 network error.
 
 A coding agent can run `caudals login` for you: you approve in the browser and
@@ -372,6 +421,9 @@ caudals.evaluate(agent, dataset, metrics=None, version=None, name=None,
                  poll_interval=2.0, client=None, verbose=True) -> EvaluationResult
 caudals.aevaluate(...)                     # the same arguments, awaitable
 @caudals.metric(name=None, *, threshold=0.5)
+
+# The playground, with `caudals serve`
+@caudals.playground(name=None, *, timeout=None)
 
 # Integrations
 caudals.instrument(names=None) -> list     # names enabled; None = every installed library

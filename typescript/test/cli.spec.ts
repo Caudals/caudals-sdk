@@ -34,9 +34,9 @@ function io(env: Record<string, string | undefined>, extra: Partial<CliIO> & { o
   return { cli, out, err, sleeps };
 }
 
-async function caudals(args: string[], options: { env?: Record<string, string | undefined>; readSecret?: () => Promise<string>; onSleep?: (n: number) => void | Promise<void>; openUrl?: (url: string) => void } = {}): Promise<Run> {
+async function caudals(args: string[], options: { env?: Record<string, string | undefined>; readSecret?: () => Promise<string>; readInput?: () => Promise<Buffer>; onSleep?: (n: number) => void | Promise<void>; openUrl?: (url: string) => void } = {}): Promise<Run> {
   const env = { CAUDALS_CONFIG: join(tempDir(), "caudals", "config.json"), CAUDALS_API_KEY: TEST_KEY, CAUDALS_BASE_URL: h.api.url, ...options.env };
-  const { cli, out, err, sleeps } = io(env, { ...(options.readSecret ? { readSecret: options.readSecret } : {}), onSleep: options.onSleep, ...(options.openUrl ? { openUrl: options.openUrl } : {}) });
+  const { cli, out, err, sleeps } = io(env, { ...(options.readSecret ? { readSecret: options.readSecret } : {}), ...(options.readInput ? { readInput: options.readInput } : {}), onSleep: options.onSleep, ...(options.openUrl ? { openUrl: options.openUrl } : {}) });
   const code = await runCli(args, cli);
   return { code, stdout: out.join(""), stderr: err.join(""), sleeps };
 }
@@ -320,6 +320,100 @@ describe("caudals CLI", () => {
       const down = await caudals(["agents"], { env: { CAUDALS_BASE_URL: "http://127.0.0.1:9" } });
       expect(down.code).toBe(3);
       expect(down.stderr).toContain("Could not reach");
+    });
+  });
+
+  describe("the rest of the API", () => {
+    const ISSUE = "5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f";
+
+    it("lists what an organization has", async () => {
+      const issues = await caudals(["issues", "list", "--agent", "patient-agent", "--open"]);
+      expect(issues.code).toBe(0);
+      expect(issues.stdout).toContain("Offers a consultation on a public holiday");
+      expect(h.api.requestsTo("/v1/issues")[0].query).toMatchObject({ agent: "patient-agent", status: "open" });
+      const asJson = await caudals(["issues", "list", "--json"]);
+      expect(JSON.parse(asJson.stdout).map((i: { number: number }) => i.number)).toEqual([12, 15]);
+      expect((await caudals(["versions", "list", "--agent", "patient-agent"])).stdout.split("\n")[2]).toContain("production");
+      expect((await caudals(["topics", "list", "--agent", "patient-agent"])).stdout).toMatch(/Change an appointment +214/);
+      expect((await caudals(["metrics", "list"])).code).toBe(0);
+      expect((await caudals(["agents", "list"])).stdout).toBe((await caudals(["agents"])).stdout);
+    });
+
+    it("asks for what a list needs", async () => {
+      expect((await caudals(["topics", "list"])).code).toBe(2);
+      expect((await caudals(["issues"])).stderr).toContain("list, get, close, reopen");
+      expect((await caudals(["issues", "list", "--status", "lost"])).code).toBe(2);
+      expect((await caudals(["issues", "constructor"])).code).toBe(2);
+      expect((await caudals(["alerts", "list", "--agent", "nobody"])).code).toBe(3);
+    });
+
+    it("finds an issue by its id or its number", async () => {
+      const issue = await caudals(["issues", "get", ISSUE]);
+      expect(issue.code).toBe(0);
+      expect(issue.stdout).toContain("patient-agent #12");
+      expect(issue.stdout).toContain("Cause: It reads the timetable");
+      const closed = await caudals(["issues", "close", "#12", "--agent", "patient-agent"]);
+      expect(closed.stderr).toContain("Closed");
+      expect(h.api.requestsTo("/v1/issues")[0].query.number).toBe("12");
+      expect(h.api.requestsTo(`/v1/issues/${ISSUE}`, "PATCH")[0].body).toEqual({ status: "resolved" });
+      expect(await caudals(["issues", "get", "12"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--agent") });
+      expect((await caudals(["issues", "get", "twelve"])).code).toBe(2);
+    });
+
+    it("puts a version live only when it meets its conditions", async () => {
+      const label = "/v1/agents/patient-agent/labels/production";
+      const no = await caudals(["release", "--agent", "patient-agent", "--version", "16"]);
+      expect(no.code).toBe(1);
+      expect(no.stdout).toContain("No critical issue open: 1 is open");
+      expect(no.stdout).toContain("cannot go live yet");
+      const check = await caudals(["release", "--agent", "patient-agent", "--version", "15", "--check"]);
+      expect(check).toMatchObject({ code: 0, stdout: expect.stringContaining("can go live") });
+      expect(h.api.requestsTo(label)).toEqual([]);
+      const yes = await caudals(["release", "--agent", "patient-agent", "--version", "15", "--json"]);
+      expect(JSON.parse(yes.stdout).released).toBe(true);
+      expect(h.api.requestsTo(label, "PUT")[0].body).toEqual({ version: 15 });
+    });
+
+    it("reaches any endpoint with api", async () => {
+      const topics = await caudals(["api", "get", "agents/patient-agent/topics", "-q", "since=2026-12-01T00:00:00Z"]);
+      expect(topics.code).toBe(0);
+      expect(JSON.parse(topics.stdout).data[0].number).toBe(1);
+      expect(h.api.requestsTo("/v1/agents/patient-agent/topics")[0].query.since).toBe("2026-12-01T00:00:00Z");
+      expect(JSON.parse((await caudals(["api", "GET", "/v1/issues?status=open", "--all"])).stdout).data).toHaveLength(2);
+      expect(h.api.requestsTo("/v1/issues").at(-1)?.query.status).toBe("open");
+
+      const body = '{"name": "Pass rate under 90%"}';
+      const file = join(tempDir(), "alert.json");
+      writeFileSync(file, body);
+      for (const data of [body, `@${file}`, "-"]) {
+        const made = await caudals(["api", "POST", "/agents/patient-agent/alerts", "-d", data], { readInput: async () => Buffer.from(body) });
+        expect(made.code, made.stderr).toBe(0);
+        expect(JSON.parse(made.stdout).name).toBe("Pass rate under 90%");
+      }
+      expect(h.api.requestsTo("/v1/agents/patient-agent/alerts", "POST").map((r) => r.body)).toEqual(Array(3).fill(JSON.parse(body)));
+      expect(await caudals(["api", "DELETE", "/alerts/7f8091a2-3c4d-4e5f-8061-7c8d9e0f1a2b"])).toMatchObject({ code: 0, stdout: "" });
+    });
+
+    it("sends a file as it is", async () => {
+      const file = join(tempDir(), "handbook.PDF");
+      writeFileSync(file, Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff]));
+      const sent = await caudals(["api", "POST", "/documents/files", "--file", file, "-q", "name=handbook.pdf", "-q", "agent=patient-agent"]);
+      expect(sent.code, sent.stderr).toBe(0);
+      expect(JSON.parse(sent.stdout).status).toBe("processing");
+      expect(h.api.requestsTo("/v1/documents/files")[0]).toMatchObject({ rawLength: 6, headers: { "content-type": "application/pdf" }, query: { name: "handbook.pdf" } });
+    });
+
+    it("refuses a wrong use of api", async () => {
+      for (const args of [["LOOK", "/agents"], ["GET", "/agents", "-d", "{}"], ["POST", "/agents", "-d", "{"], ["POST", "/agents", "--all"], ["GET", "/agents", "-q", "open"], ["POST", "/documents/files", "--file", "/nowhere.pdf"]]) {
+        expect((await caudals(["api", ...args])).code, args.join(" ")).toBe(2);
+      }
+      expect(h.api.requests).toEqual([]);
+    });
+
+    it("runs an evaluation with run", async () => {
+      const run = await caudals(["run", "--agent", "patient-agent", "--dataset", DATASET, "--wait", "--json"]);
+      expect(run.code, run.stderr).toBe(0);
+      expect(JSON.parse(run.stdout).status).toBe("completed");
     });
   });
 });
