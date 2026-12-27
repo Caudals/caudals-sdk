@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageId>Caudals</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Caudals</Authors>
+    <Description>Sends the traces of an AI agent to Caudals and calls its API.</Description>
+    <PackageTags>ai;agents;llm;evaluation;tracing;observability</PackageTags>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://docs.caudals.com/sdks/dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Caudals/caudals-sdk</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RootNamespace>Caudals</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="Caudals.Tests" />
+  </ItemGroup>
+</Project>

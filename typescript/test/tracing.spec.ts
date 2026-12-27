@@ -491,3 +491,43 @@ describe("never throwing into the application", () => {
     expect(h.sent("trace")[0].input).toEqual([{ name: "loop", self: "[circular]" }, { day: "monday", at: "2026-12-21T09:00:00.000Z" }]);
   });
 });
+
+describe("a turn", () => {
+  // testdata/turn.json. The other languages run the same turn.
+  it("becomes the events every language sends", async () => {
+    const mask = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll("ana@halvia.example", "[email]"));
+    h.setup({ environment: "staging", release: "2026.12.1", mask });
+    const question = "Can I take ibuprofen? I am ana@halvia.example";
+    const reply = "It depends on your history. A doctor can tell you today.";
+    const answer = trace({ name: "answer", sessionId: "c_81", userId: "p_2209", tags: ["web"], metadata: { plan: "basic" } }, async (_question: string) => {
+      await span({ kind: "retrieval", name: "search" }, async (s) => {
+        s.setRetrieval({ query: "ibuprofen", documents: [{ id: "leaflet-12", content: "Ibuprofen is not for people with a stomach ulcer.", score: 0.82, source: "leaflets" }] });
+      });
+      await span({ kind: "llm", name: "chat" }, async (s) => {
+        s.setInput([{ role: "user", content: question }]).setModel({ provider: "openai", name: "gpt-5-mini", parameters: { temperature: 0.2 } });
+        s.setUsage({ input_tokens: 812, output_tokens: 164 }).setOutput(reply);
+      });
+      await span({ kind: "agent", name: "booking" }, async (s) => {
+        s.setAgent({ name: "booking" }).setAttribute("attempts", 1);
+        await span({ kind: "tool", name: "book" }, async (tool) => {
+          tool.setTool({ name: "book_consultation", call_id: "call_1", arguments: { slot: "10:00", email: "ana@halvia.example" } });
+          tool.setError({ type: "SlotTaken", message: "That slot is taken" });
+        });
+      });
+      feedback({ traceId: getCurrentTraceId()!, score: 1, comment: "Thanks, ana@halvia.example", userId: "p_2209" });
+      return reply;
+    });
+    await answer(question);
+    await flush();
+    const all = h.sent() as Array<Record<string, any>>;
+    // Ids become names and times go, so that two runs can be compared. Here the feedback leaves before the turn ends.
+    const names = new Map(all.map((e) => [e.id, e.type === "trace" ? "T" : e.type === "feedback" ? "F" : e.name]));
+    const got = all.map(({ started_at, ended_at, ...e }) => {
+      for (const field of ["id", "trace_id", "parent_id"]) if (e[field]) e[field] = names.get(e[field]);
+      return e;
+    });
+    const want = JSON.parse(readFileSync(fileURLToPath(new URL("../../testdata/turn.json", import.meta.url)), "utf8")).events;
+    const order = (events: any[]) => [...events].sort((a, b) => (a.id < b.id ? -1 : 1));
+    expect(order(got)).toEqual(order(want));
+  });
+});

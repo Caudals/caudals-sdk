@@ -2,10 +2,13 @@ name: Release
 
 # A tag publishes one package: python-v0.1.0 to PyPI, typescript-v0.1.0 to npm. Both registries trust this workflow by
 # its identity, so there is no publishing token to keep or to leak.
+#
+# Go reads the repository itself, at go/v0.1.0. The packages of java-v0.1.0, dotnet-v0.1.0 and ruby-v0.1.0 go in the
+# release of GitHub, because they are not in Maven Central, NuGet and RubyGems yet.
 
 on:
   push:
-    tags: ["python-v*", "typescript-v*"]
+    tags: ["python-v*", "typescript-v*", "go/v*", "java-v*", "dotnet-v*", "ruby-v*"]
 
 permissions:
   contents: read
@@ -54,8 +57,71 @@ jobs:
           version="${GITHUB_REF_NAME#typescript-v}"
           if [ "$(npm view "caudals@$version" version 2> /dev/null)" = "$version" ]; then echo "$version is already on npm"; else npm publish; fi
 
+  go:
+    if: startsWith(github.ref_name, 'go/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: stable, cache: false }
+      - working-directory: go
+        run: |
+          grep -q "const Version = \"${GITHUB_REF_NAME#go/v}\"" caudals.go
+          go test -race ./...
+
+  java:
+    if: startsWith(github.ref_name, 'java-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: "17" }
+      - working-directory: java
+        run: |
+          mvn -B -ntp package
+          test -f "target/caudals-${GITHUB_REF_NAME#java-v}.jar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package, path: "java/target/*.jar", if-no-files-found: error, retention-days: 1 }
+
+  dotnet:
+    if: startsWith(github.ref_name, 'dotnet-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with: { dotnet-version: "10.0.x" }
+      - run: |
+          dotnet test dotnet/test
+          dotnet pack dotnet/src -o packages
+          test -f "packages/Caudals.${GITHUB_REF_NAME#dotnet-v}.nupkg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package, path: "packages/*.nupkg", if-no-files-found: error, retention-days: 1 }
+
+  ruby:
+    if: startsWith(github.ref_name, 'ruby-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
+        with: { ruby-version: "3.4" }
+      - working-directory: ruby
+        run: |
+          ruby test/caudals_test.rb
+          gem build caudals.gemspec
+          test -f "caudals-${GITHUB_REF_NAME#ruby-v}.gem"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package, path: "ruby/*.gem", if-no-files-found: error, retention-days: 1 }
+
   notes:
-    needs: [python, typescript]
+    needs: [python, typescript, go, java, dotnet, ruby]
     if: always() && !failure() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -63,8 +129,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: startsWith(github.ref_name, 'java-') || startsWith(github.ref_name, 'dotnet-') || startsWith(github.ref_name, 'ruby-')
+        with: { name: package, path: /tmp/package }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          package="${GITHUB_REF_NAME%-v*}"; version="${GITHUB_REF_NAME##*-v}"
+          package="${GITHUB_REF_NAME%?v*}"; version="${GITHUB_REF_NAME##*v}"; mkdir -p /tmp/package
           awk -v v="## $version " 'index($0 " ", v) == 1 { on = 1; next } /^## / { on = 0 } on' "$package/CHANGELOG.md" > /tmp/notes.md
-          gh release create "$GITHUB_REF_NAME" --title "$package $version" --notes-file /tmp/notes.md --verify-tag
+          gh release create "$GITHUB_REF_NAME" --title "$package $version" --notes-file /tmp/notes.md --verify-tag $(find /tmp/package -type f)

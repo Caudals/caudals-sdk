@@ -22,7 +22,7 @@
 
 # Caudals SDKs
 
-[Caudals](https://caudals.com) tests AI agents and watches them in production. These are its open-source SDKs for Python and TypeScript. With them you can:
+[Caudals](https://caudals.com) tests AI agents and watches them in production. These are its open-source SDKs. With them you can:
 
 - **Trace** every model call, tool, retrieval and handoff of your agent.
 - **Evaluate** it against your test cases, from a script or from CI.
@@ -37,8 +37,12 @@ They have no runtime dependencies, and tracing never raises into your applicatio
 | --- | --- | --- | --- |
 | Python | `pip install caudals` | Python 3.9 or later | [python/](python/README.md) |
 | TypeScript | `npm install caudals` | Node.js 18 or later, ESM and CommonJS | [typescript/](typescript/README.md) |
+| Go | `go get github.com/Caudals/caudals-sdk/go` | Go 1.23 or later | [go/](go/README.md) |
+| Java | From the [releases](https://github.com/Caudals/caudals-sdk/releases) | Java 11 or later | [java/](java/README.md) |
+| C# | From the [releases](https://github.com/Caudals/caudals-sdk/releases) | .NET 8 or later | [dotnet/](dotnet/README.md) |
+| Ruby | From this repository, with Bundler | Ruby 3.0 or later | [ruby/](ruby/README.md) |
 
-Both install the [`caudals` command](https://docs.caudals.com/cli). You need an API key from a Caudals organization: [request access](https://app.caudals.com/request-access) if you do not have one.
+Python and TypeScript do everything on this page and install the [`caudals` command](https://docs.caudals.com/cli). Go, Java, C# and Ruby send traces and feedback and call the whole API; they do not record the calls to other libraries by themselves. You need an API key from a Caudals organization: [request access](https://app.caudals.com/request-access) if you do not have one.
 
 ```bash
 export CAUDALS_API_KEY=caudals_sk_...

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import json
 import re
 import threading
 
@@ -11,6 +12,7 @@ import pytest
 import caudals
 from caudals import _serialize
 from conftest import flush_and_get
+from mock_api import TESTDATA, VALID_KEY
 
 
 def by_name(events, name):
@@ -340,3 +342,39 @@ def test_get_current_helpers_outside_a_trace(sdk):
     assert caudals.get_current_trace_id() is None
     caudals.update_current_trace(name="nothing")
     caudals.update_current_span(name="nothing")
+
+
+def test_a_turn_becomes_the_events_every_language_sends(api):
+    """testdata/turn.json. The other languages run the same turn."""
+
+    def mask(value):
+        return json.loads(json.dumps(value).replace("ana@halvia.example", "[email]"))
+
+    question, reply = "Can I take ibuprofen? I am ana@halvia.example", "It depends on your history. A doctor can tell you today."
+    caudals.init(api_key=VALID_KEY, base_url=api.url, agent="patient-agent", environment="staging", release="2026.12.1", mask=mask, instrument=False)
+    with caudals.trace(name="answer", input=question, session_id="c_81", user_id="p_2209", tags=["web"], metadata={"plan": "basic"}) as trace:
+        with caudals.span("retrieval", "search") as span:
+            span.set_retrieval("ibuprofen", [{"id": "leaflet-12", "content": "Ibuprofen is not for people with a stomach ulcer.", "score": 0.82, "source": "leaflets"}])
+        with caudals.span("llm", "chat", input=[{"role": "user", "content": question}]) as span:
+            span.set_model("gpt-5-mini", "openai", {"temperature": 0.2}).set_usage(812, 164).set_output(reply)
+        with caudals.span("agent", "booking") as span:
+            span.set_agent("booking").set_attribute("attempts", 1)
+            with caudals.span("tool", "book") as tool:
+                tool.set_tool("book_consultation", call_id="call_1", arguments={"slot": "10:00", "email": "ana@halvia.example"})
+                tool.set_error(None, type="SlotTaken", message="That slot is taken")
+        trace.set_output(reply)
+    caudals.feedback(trace.id, score=1, comment="Thanks, ana@halvia.example", user_id="p_2209")
+    assert same_shape(flush_and_get(api)) == json.loads((TESTDATA / "turn.json").read_text(encoding="utf-8"))["events"]
+
+
+def same_shape(events):
+    """Ids become names and times go, so that two runs can be compared."""
+    names = {e["id"]: {"trace": "T", "feedback": "F"}.get(e["type"], e.get("name")) for e in events}
+    out = []
+    for event in events:
+        event = {k: v for k, v in event.items() if k not in ("started_at", "ended_at")}
+        for key in ("id", "trace_id", "parent_id"):
+            if key in event:
+                event[key] = names[event[key]]
+        out.append(event)
+    return out
