@@ -8,6 +8,7 @@ import copy
 import gzip
 import json
 import threading
+import time
 import urllib.parse
 import uuid
 from collections import defaultdict
@@ -96,6 +97,9 @@ class MockAPI:
         self._counter = 0
         # What the browser approval answers each time the command line asks. The last one repeats.
         self.approvals: List[str] = []
+        # What people ask in the playground, and what the programs said, by the id of the call.
+        self.questions: List[Dict[str, Any]] = []
+        self.said: Dict[str, Dict[str, Any]] = {}
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler_class())
         self.server.daemon_threads = True
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
@@ -275,6 +279,8 @@ class MockAPI:
             return self._traces(parts[1:], query)
         if head == "metrics" and method == "GET":
             return 200, self._page(self.fixtures["metrics"], query)
+        if head == "programs" and method == "POST":
+            return self._programs(parts[1:], body)
         raise ApiError(404, "No route for %s %s" % (method, path))
 
     def _page(self, items: List[Any], query: Dict[str, str]) -> Dict[str, Any]:
@@ -289,6 +295,27 @@ class MockAPI:
         chunk = items[start : start + limit]
         following = start + limit
         return {"data": copy.deepcopy(chunk), "next_cursor": str(following) if following < len(items) else None}
+
+    # programs, run from the playground
+
+    def _programs(self, parts: List[str], body: Dict[str, Any]) -> Tuple[int, Any]:
+        if not parts:
+            agent = next((a for a in self.agents if body["agent"] in (a["id"], a["slug"])), None)
+            if agent is None:
+                raise ApiError(404, "Agent not found")
+            made = [{"id": "program-" + p["name"], "name": p["name"]} for p in body["programs"]]
+            return 200, {"agent": {k: agent[k] for k in ("id", "slug", "name")}, "url": "https://app.caudals.com/playgrounds?agent=" + agent["slug"], "programs": made}
+        if parts == ["next"]:
+            with self.lock:
+                calls, self.questions = self.questions[: body["most"]], self.questions[body["most"] :]
+            if not calls:
+                time.sleep(0.02)
+            return 200, {"calls": calls}
+        if parts[0] == "calls":
+            with self.lock:
+                self.said[parts[1]] = body
+            return 204, None
+        return 204, None  # stop
 
     # ingest
 

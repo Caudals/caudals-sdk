@@ -25,6 +25,7 @@ from ._output import print_json as _json
 from ._output import short as _short
 from ._output import table as _table
 from ._resources import add_resources
+from ._serve import add_serve
 from ._version import __version__
 
 EXIT_OK = 0
@@ -470,6 +471,7 @@ def build_parser() -> argparse.ArgumentParser:
     results.set_defaults(func=cmd_results)
 
     add_resources(commands, common)
+    add_serve(commands, common)
     return parser
 
 

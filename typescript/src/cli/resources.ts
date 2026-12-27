@@ -17,6 +17,9 @@ export interface Context {
   err(text: string): void;
   asJson: boolean;
   readInput(): Promise<Buffer>;
+  sleep(ms: number): Promise<void>;
+  /** Aborted when the person stops the command. */
+  untilStopped(): AbortSignal;
 }
 
 export interface Command {

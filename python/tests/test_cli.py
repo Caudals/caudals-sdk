@@ -40,7 +40,7 @@ def test_help_and_version(capsys):
     assert cli.main(["--help"]) == 0
     assert "eval" in capsys.readouterr().out
     assert cli.main(["--version"]) == 0
-    assert "caudals 0.2.0" in capsys.readouterr().out
+    assert "caudals 0.3.0" in capsys.readouterr().out
     assert cli.main([]) == 2
     assert cli.main(["bogus"]) == 2
 

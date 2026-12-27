@@ -8,6 +8,7 @@ import { bool, list, parseArgs, positiveInteger, positiveNumber, str, UsageError
 import { json, percent, short, table } from "./format.js";
 import { approveInBrowser } from "./login.js";
 import { isCommand, RESOURCES, type Command, type Context } from "./resources.js";
+import { serve } from "./serve.js";
 
 export const EXIT_OK = 0;
 export const EXIT_EVALUATION = 1;
@@ -22,6 +23,8 @@ export interface CliIO {
   readSecret: (prompt: string) => Promise<string>;
   /** The standard input whole (`api --data -`). */
   readInput?: () => Promise<Buffer>;
+  /** A signal for a command that runs until the person stops it. */
+  untilStopped?: () => AbortSignal;
   /** Opens a page in the person's browser, when there is one. */
   openUrl?: (url: string) => void;
   sleep: (ms: number) => Promise<void>;
@@ -73,6 +76,8 @@ Commands:
   alerts list --agent A [--json]              List the alerts of an agent
   automations list --agent A [--json]         List the automations of an agent
   dashboards list [--agent A] [--json]        List dashboards
+  serve <file> [--agent A] [--name COMPUTER] [--at-once N]
+                                              Run your functions from the playground: playground() in the file
   api <method> <path> [-d JSON|@file|-] [-q name=value]... [--file F] [--all]
                                               Call any endpoint of the API and print its answer
 
@@ -119,6 +124,12 @@ class CommandContext implements Context {
 
   async readInput(): Promise<Buffer> {
     return this.io.readInput ? this.io.readInput() : Buffer.alloc(0);
+  }
+
+  sleep = (ms: number): Promise<void> => this.io.sleep(ms);
+
+  untilStopped(): AbortSignal {
+    return this.io.untilStopped?.() ?? new AbortController().signal;
   }
 }
 
@@ -531,7 +542,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     return EXIT_OK;
   }
   const handler = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
-  if (!handler && !Object.hasOwn(RESOURCES, command)) {
+  if (!handler && command !== "serve" && !Object.hasOwn(RESOURCES, command)) {
     io.stderr(`caudals: unknown command "${command}". Run \`caudals --help\` for the list.\n`);
     return EXIT_USAGE;
   }
@@ -541,7 +552,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
   }
   try {
     if (handler) return await handler(rest, io);
-    const resource = resourceCommand(command, rest);
+    const resource = command === "serve" ? { command: serve, argv: rest } : resourceCommand(command, rest);
     return resource ? await runResource(resource.command, resource.argv, io) : EXIT_USAGE;
   } catch (err) {
     if (err instanceof UsageError) {

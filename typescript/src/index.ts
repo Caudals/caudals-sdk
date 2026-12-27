@@ -9,6 +9,7 @@ import { evaluate, metric, normalizeOutput } from "./evaluate.js";
 import { feedback } from "./feedback.js";
 import { autoInstrument, instrument, type AutoInstrumentOptions, type InstrumentModules } from "./integrations/index.js";
 import { safeLog } from "./logger.js";
+import { playground } from "./playground.js";
 import { configure, flush, shutdown, stats, type CoreOptions } from "./state.js";
 import { getCurrentSpan, getCurrentTraceId, session, span, startSpan, trace } from "./tracing.js";
 import { VERSION } from "./version.js";
@@ -60,6 +61,7 @@ export {
   instrument,
   metric,
   normalizeOutput,
+  playground,
   session,
   shutdown,
   span,
@@ -73,6 +75,7 @@ export {
 export { setLogger, type Logger } from "./logger.js";
 export { SpanHandle, type SpanOptions, type TraceOptions, type SessionOptions } from "./tracing.js";
 export type { SpanKind, ModelInfo, Usage, ToolInfo, RetrievalInfo, RetrievalDocument, AgentInfo } from "./context.js";
+export type { PlaygroundCall, PlaygroundOptions, PlaygroundParameters, PlaygroundValues } from "./playground.js";
 export type { FeedbackOptions } from "./feedback.js";
 export type { AgentConfigOptions } from "./agent-config.js";
 export type {
@@ -122,6 +125,7 @@ const caudals = {
   stats,
   evaluate,
   metric,
+  playground,
   instrument,
   VERSION,
 };

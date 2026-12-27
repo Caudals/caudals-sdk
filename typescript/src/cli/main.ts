@@ -65,6 +65,18 @@ const io: CliIO = {
   readSecret,
   readInput,
   openUrl,
+  untilStopped: () => {
+    const stop = new AbortController();
+    process.removeAllListeners("SIGINT");
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      process.once(signal, () => {
+        stop.abort();
+        process.once("SIGINT", () => process.exit(130)); // the second time, at once
+        setTimeout(() => process.exit(0), 1500).unref();
+      });
+    }
+    return stop.signal;
+  },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 

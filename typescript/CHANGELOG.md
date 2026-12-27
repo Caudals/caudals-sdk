@@ -4,8 +4,11 @@ All notable changes to the `caudals` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
+- `playground()` offers a function to the playground of Caudals, and
+  `caudals serve` leaves it running: people ask it questions and change its
+  parameters from there, and nothing on your computer is open to the internet.
 - The command line reaches the whole API. `caudals issues`, `versions`, `rules`,
   `documents`, `metrics`, `evaluations`, `topics`, `users`, `questions`,
   `alerts`, `automations` and `dashboards` have a `list`, and issues can be

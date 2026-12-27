@@ -72,6 +72,9 @@ export interface MockApi {
   requestsTo(path: string, method?: string): RecordedRequest[];
   /** What the browser approval answers each time the command line asks. The last one repeats. */
   approvals: string[];
+  /** What people ask in the playground, and what the programs said, by the id of the call. */
+  questions: Json[];
+  said: Map<string, Json>;
   /** Ingested objects of a type, merged by id as the API does. */
   stored(type: string): Map<string, Json>;
   reset(): void;
@@ -104,6 +107,8 @@ export async function startMockApi(): Promise<MockApi> {
   let datasetCases: Record<string, Record<string, Json[]>> = clone(fixtures.dataset_cases);
   const evaluations = new Map<string, EvaluationState>();
   const approvals: string[] = [];
+  const questions: Json[] = [];
+  const said = new Map<string, Json>();
 
   const resetState = () => {
     requests.length = 0;
@@ -115,6 +120,8 @@ export async function startMockApi(): Promise<MockApi> {
     datasetCases = clone(fixtures.dataset_cases);
     evaluations.clear();
     approvals.length = 0;
+    questions.length = 0;
+    said.clear();
     for (const e of fixtures.evaluations) {
       evaluations.set(String(e.id), {
         evaluation: clone(e),
@@ -322,6 +329,28 @@ export async function startMockApi(): Promise<MockApi> {
       return agent ? send(res, 200, agent) : error(res, 404, "not_found", "no such agent");
     }
     if (method === "GET" && path === "/v1/metrics") return page(res, fixtures.metrics, query);
+
+    // Programs, run from the playground.
+    if (method === "POST" && path === "/v1/programs") {
+      const { agent: ref, programs } = body as { agent: string; programs: Json[] };
+      const agent = findAgent(ref);
+      if (!agent) return error(res, 404, "not_found", "Agent not found");
+      return send(res, 200, {
+        agent: { id: agent.id, slug: agent.slug, name: agent.name },
+        url: `https://app.caudals.com/playgrounds?agent=${String(agent.slug)}`,
+        programs: programs.map((p) => ({ id: `program-${String(p.name)}`, name: p.name })),
+      });
+    }
+    if (method === "POST" && path === "/v1/programs/next") {
+      const calls = questions.splice(0, (body as { most: number }).most);
+      if (calls.length === 0) await new Promise((done) => setTimeout(done, 20));
+      return send(res, 200, { calls });
+    }
+    m = /^\/v1\/programs\/(?:calls\/(.+)|stop)$/.exec(path);
+    if (method === "POST" && m) {
+      if (m[1]) said.set(m[1], body as Json);
+      return send(res, 204);
+    }
 
     // Datasets.
     if (method === "GET" && path === "/v1/datasets") {
@@ -539,6 +568,8 @@ export async function startMockApi(): Promise<MockApi> {
       failures.set(path, list);
     },
     approvals,
+    questions,
+    said,
     requestsTo(path, method) {
       return requests.filter((r) => r.path === path && (!method || r.method === method));
     },

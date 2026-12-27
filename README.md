@@ -27,6 +27,7 @@
 - **Trace** every model call, tool, retrieval and handoff of your agent.
 - **Evaluate** it against your test cases, from a script or from CI.
 - **Record feedback** from your users on any answer.
+- **Try it** from the Caudals playground, while it runs on your computer.
 
 They have no runtime dependencies, and tracing never raises into your application.
 

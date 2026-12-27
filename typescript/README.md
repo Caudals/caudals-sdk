@@ -254,6 +254,30 @@ simulateUser: ({ messages, scenario }) => patientSimulator.next(messages, scenar
 
 Without it they are skipped with a message. Unlike tracing, `evaluate` throws on configuration and API errors, and `assertThreshold()` throws a `ThresholdError` under the bar, so a CI job fails.
 
+## Run your program from the playground
+
+Give a function to `playground()`, and your team can ask it questions and change its parameters from [the playground](https://docs.caudals.com/guides/playground-programs), beside the versions you already have.
+
+```ts
+import { playground } from "caudals";
+
+export const bookingFlow = playground(
+  "booking_flow",
+  { description: "Books a visit, with or without retries.", parameters: { retries: true, tone: ["short", "warm"] } },
+  (question, { retries, tone }) => myAgent.reply(question, { retries, tone }),
+);
+```
+
+```bash
+npx caudals serve my-agent.ts --agent patient-agent
+```
+
+Leave it running. It asks Caudals for questions and sends the answers back, so nothing on your computer is open to the internet and your keys stay in it. Every answer is also a trace of the `development` environment.
+
+A parameter is a boolean, a number, a text or a list of texts, whose first is the usual one. The third argument of the function has the whole conversation in `messages`, and in `conversation` an id that is the same in every message of it. The function returns what an agent of `evaluate` returns; with an object, `context` and `tool_calls` go to the metrics that read them. An answer may take 120 seconds, or up to 600 with `timeoutS`.
+
+A `.ts` file needs Node.js 22.18 or later; with an older one, give it the compiled file. `--name` says what to call this computer, and `--at-once` how many questions it answers at the same time (4).
+
 ## Command line
 
 ```bash
@@ -266,6 +290,7 @@ npx caudals traces tail --agent patient-agent
 npx caudals results <evaluation-id> --failed
 npx caudals issues list --agent patient-agent
 npx caudals release --agent patient-agent --version 15 --check
+npx caudals serve my-agent.ts --agent patient-agent
 npx caudals api GET /agents/patient-agent/topics
 ```
 
@@ -306,6 +331,9 @@ evaluate({ agent, dataset, metrics, version, agentSlug, agentVersion, name, conc
            minPassRate, simulateUser, timeoutMs = 1_800_000, pollIntervalMs = 2000,
            apiKey, baseUrl }): Promise<EvaluationReport>
 metric(name, (output, testCase) => verdict): MetricFunction
+
+// The playground, with `caudals serve`
+playground(name, { parameters, description, timeoutS = 120 }, (question, parameters, { messages, conversation }) => answer)
 
 // Integrations
 instrument({ openai, anthropic, openaiAgents })   // patch these modules now

@@ -24,6 +24,7 @@ from ._evaluate import (
     evaluate,
     metric,
 )
+from ._playground import playground
 from ._sdk import flush, init, shutdown, stats
 from ._tracing import (
     Span,
@@ -55,6 +56,7 @@ __all__ = [
     "evaluate",
     "aevaluate",
     "metric",
+    "playground",
     "instrument",
     "uninstrument",
     "get_current_trace",
