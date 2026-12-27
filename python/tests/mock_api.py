@@ -1,12 +1,16 @@
 """A small Caudals API for the tests, built from the public
 API reference (https://docs.caudals.com/api) and testdata/fixtures.json. The TypeScript suite has the same
-server in test/mock-api.ts: change both."""
+server in test/mock-api.ts: change both.
+
+The suites of the other languages run this file (``python3 mock_api.py``). It prints its address, and they drive it
+over HTTP: ``POST /_mock/reset``, ``POST /_mock/fail``, ``GET /_mock/requests`` and ``GET /_mock/events``."""
 
 from __future__ import annotations
 
 import copy
 import gzip
 import json
+import sys
 import threading
 import time
 import urllib.parse
@@ -79,6 +83,13 @@ class MockAPI:
         self.key_prefix: str = self.fixtures["valid_key_prefix"]
         self.page_size_cap: int = self.fixtures["page_size_cap"]
         self.lock = threading.RLock()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler_class())
+        self.server.daemon_threads = True
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self._thread: Optional[threading.Thread] = None
+        self.reset()
+
+    def reset(self) -> None:
         self.requests: List[Recorded] = []
         self.failures: Dict[str, List[Tuple[int, Optional[str]]]] = defaultdict(list)
         self.events: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -100,10 +111,6 @@ class MockAPI:
         # What people ask in the playground, and what the programs said, by the id of the call.
         self.questions: List[Dict[str, Any]] = []
         self.said: Dict[str, Dict[str, Any]] = {}
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler_class())
-        self.server.daemon_threads = True
-        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
-        self._thread: Optional[threading.Thread] = None
 
     # -- test helpers -------------------------------------------------------
 
@@ -192,6 +199,9 @@ class MockAPI:
                 body = json.loads(data.decode("utf-8")) if "json" in headers.get("content-type", "json") else data
         except Exception as exc:
             decode_error = ApiError(400, "Invalid body: %s" % exc)
+        if path.startswith("/_mock/"):
+            self._respond(handler, 200, self._control(path[len("/_mock/") :], body))
+            return
         record = Recorded(handler.command, path, query, headers, raw, body, gzipped)
         with self.lock:
             self.requests.append(record)
@@ -223,6 +233,18 @@ class MockAPI:
             self._error(handler, err)
         except Exception as exc:  # a bug in the mock: answer 500 and keep going
             self._error(handler, ApiError(500, "mock error: %r" % exc))
+
+    def _control(self, action: str, body: Any) -> Any:
+        """What the suites written in other languages ask of the mock."""
+        if action == "reset":
+            self.reset()
+        elif action == "fail":
+            self.fail(body["path"], body["status"], body.get("times", 1), body.get("retry_after"))
+        elif action == "events":
+            return self.ingested()
+        elif action == "requests":
+            return [{"method": r.method, "path": r.path, "query": r.query, "headers": r.headers, "body": r.body, "gzipped": r.gzipped} for r in self.calls()]
+        return {}
 
     def _authenticate(self, path: str, headers: Dict[str, str]) -> None:
         auth = headers.get("authorization", "")
@@ -662,3 +684,10 @@ class MockAPI:
             raise ApiError(400, "order is asc or desc")
         traces.sort(key=lambda t: t["started_at"], reverse=order == "desc")
         return 200, self._page(traces, query)
+
+
+if __name__ == "__main__":
+    mock = MockAPI()
+    print(mock.url, flush=True)
+    threading.Thread(target=mock.server.serve_forever, daemon=True).start()
+    sys.stdin.read()  # until the suite that started it goes away

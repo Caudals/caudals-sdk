@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.caudals</groupId>
+  <artifactId>caudals</artifactId>
+  <version>0.1.0</version>
+  <name>Caudals</name>
+  <description>Sends the traces of an AI agent to Caudals and calls its API.</description>
+  <url>https://docs.caudals.com/sdks/java</url>
+  <licenses>
+    <license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license>
+  </licenses>
+  <developers>
+    <developer><name>Caudals</name><email>hello@caudals.com</email><url>https://caudals.com</url></developer>
+  </developers>
+  <scm>
+    <connection>scm:git:https://github.com/Caudals/caudals-sdk.git</connection>
+    <url>https://github.com/Caudals/caudals-sdk/tree/main/java</url>
+  </scm>
+
+  <properties>
+    <maven.compiler.release>11</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.build.outputTimestamp>2026-12-27T00:00:00Z</project.build.outputTimestamp>
+  </properties>
+
+  <!-- Only for the tests: the SDK itself uses nothing but Java. -->
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>5.13.4</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <resources>
+      <resource><directory>src/main/resources</directory><filtering>true</filtering></resource>
+    </resources>
+    <plugins>
+      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.14.0</version>
+        <configuration><compilerArgs><arg>-Xlint:all,-try,-processing</arg><arg>-Werror</arg></compilerArgs></configuration>
+      </plugin>
+      <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
+      <plugin>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.4.2</version>
+        <configuration><archive><manifestEntries><Automatic-Module-Name>com.caudals</Automatic-Module-Name></manifestEntries></archive></configuration>
+      </plugin>
+      <plugin>
+        <artifactId>maven-source-plugin</artifactId>
+        <version>3.3.1</version>
+        <executions><execution><goals><goal>jar-no-fork</goal></goals></execution></executions>
+      </plugin>
+      <plugin>
+        <artifactId>maven-javadoc-plugin</artifactId>
+        <version>3.11.2</version>
+        <configuration><doclint>all,-missing</doclint></configuration>
+        <executions><execution><goals><goal>jar</goal></goals></execution></executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

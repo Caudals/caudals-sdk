@@ -1,0 +1,37 @@
+{
+  "description": "One turn of the fictional Patient agent, and the events it has to become in every language. The suites run the same turn with their own SDK: agent patient-agent, environment staging, release 2026.12.1 and a mask that replaces ana@halvia.example with [email]. Ids become T and the name of the span, and times are left out.",
+  "events": [
+    {
+      "type": "span", "id": "search", "trace_id": "T", "kind": "retrieval", "name": "search", "status": "ok",
+      "retrieval": {
+        "query": "ibuprofen",
+        "documents": [{ "id": "leaflet-12", "content": "Ibuprofen is not for people with a stomach ulcer.", "score": 0.82, "source": "leaflets" }]
+      }
+    },
+    {
+      "type": "span", "id": "chat", "trace_id": "T", "kind": "llm", "name": "chat", "status": "ok",
+      "input": [{ "role": "user", "content": "Can I take ibuprofen? I am [email]" }],
+      "output": "It depends on your history. A doctor can tell you today.",
+      "model": { "provider": "openai", "name": "gpt-5-mini", "parameters": { "temperature": 0.2 } },
+      "usage": { "input_tokens": 812, "output_tokens": 164 }
+    },
+    {
+      "type": "span", "id": "book", "trace_id": "T", "parent_id": "booking", "kind": "tool", "name": "book", "status": "error",
+      "error": { "type": "SlotTaken", "message": "That slot is taken" },
+      "tool": { "name": "book_consultation", "call_id": "call_1", "arguments": { "slot": "10:00", "email": "[email]" } }
+    },
+    {
+      "type": "span", "id": "booking", "trace_id": "T", "kind": "agent", "name": "booking", "status": "ok",
+      "agent": { "name": "booking" },
+      "attributes": { "attempts": 1 }
+    },
+    {
+      "type": "trace", "id": "T", "agent": "patient-agent", "environment": "staging", "name": "answer", "status": "ok",
+      "session_id": "c_81", "user_id": "p_2209", "release": "2026.12.1",
+      "input": "Can I take ibuprofen? I am [email]",
+      "output": "It depends on your history. A doctor can tell you today.",
+      "metadata": { "plan": "basic" }, "tags": ["web"]
+    },
+    { "type": "feedback", "id": "F", "trace_id": "T", "score": 1, "comment": "Thanks, [email]", "user_id": "p_2209" }
+  ]
+}
