@@ -274,3 +274,98 @@ def test_network_error(capsys, sleeps):
     code = cli.main(["agents", "--api-key", VALID_KEY, "--base-url", "http://127.0.0.1:9"])
     assert code == 3
     assert "Could not reach" in capsys.readouterr().err
+
+
+ISSUE = "5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+
+
+def test_lists_what_an_organization_has(run, api):
+    code, out, err = run("issues", "list", "--agent", "patient-agent", "--open")
+    assert code == 0, err
+    assert "Offers a consultation on a public holiday" in out and "high" in out
+    asked = api.calls("/v1/issues")[0]
+    assert asked.query["agent"] == "patient-agent" and asked.query["status"] == "open"
+    code, out, _ = run("issues", "list", "--json")
+    assert code == 0 and [i["number"] for i in json.loads(out)] == [12, 15]
+    code, out, _ = run("versions", "list", "--agent", "patient-agent")
+    assert code == 0 and "production" in out.splitlines()[2]
+    code, out, _ = run("topics", "list", "--agent", "patient-agent")
+    assert code == 0 and "Change an appointment" in out and "214" in out
+    assert run("metrics", "list")[0] == 0
+    assert run("agents", "list")[1] == run("agents")[1]
+
+
+def test_lists_ask_for_what_they_need(run):
+    assert run("topics", "list")[0] == 2
+    assert run("issues")[0] == 2
+    assert run("issues", "list", "--status", "lost")[0] == 2
+    code, _, err = run("alerts", "list", "--agent", "nobody")
+    assert code == 3 and "404" in err
+
+
+def test_an_issue_by_its_id_or_its_number(run, api):
+    code, out, err = run("issues", "get", ISSUE)
+    assert code == 0, err
+    assert "patient-agent #12" in out and "Cause: It reads the timetable" in out
+    code, _, err = run("issues", "close", "#12", "--agent", "patient-agent")
+    assert code == 0 and "Closed" in err
+    assert api.calls("/v1/issues")[0].query["number"] == "12"
+    assert api.calls("/v1/issues/" + ISSUE, "PATCH")[0].body == {"status": "resolved"}
+    code, _, err = run("issues", "get", "12")
+    assert code == 2 and "--agent" in err
+    assert run("issues", "get", "twelve")[0] == 2
+
+
+def test_release_puts_a_version_live_only_when_it_meets_its_conditions(run, api):
+    label = "/v1/agents/patient-agent/labels/production"
+    code, out, err = run("release", "--agent", "patient-agent", "--version", "16")
+    assert code == 1, err
+    assert "missing" in out and "No critical issue open: 1 is open" in out and "cannot go live yet" in out
+    code, out, _ = run("release", "--agent", "patient-agent", "--version", "15", "--check")
+    assert code == 0 and "can go live" in out
+    assert api.calls(label) == []
+    code, out, _ = run("release", "--agent", "patient-agent", "--version", "15", "--json")
+    assert code == 0 and json.loads(out)["released"] is True
+    assert api.calls(label, "PUT")[0].body == {"version": 15}
+
+
+def test_api_reaches_any_endpoint(run, api, tmp_path):
+    code, out, err = run("api", "get", "agents/patient-agent/topics", "-q", "since=2026-12-01T00:00:00Z")
+    assert code == 0, err
+    assert json.loads(out)["data"][0]["number"] == 1
+    assert api.calls("/v1/agents/patient-agent/topics")[0].query["since"] == "2026-12-01T00:00:00Z"
+    code, out, _ = run("api", "GET", "/v1/issues?status=open", "--all")
+    assert code == 0 and len(json.loads(out)["data"]) == 2 and api.calls("/v1/issues")[-1].query["status"] == "open"
+
+    body = tmp_path / "alert.json"
+    body.write_text('{"name": "Pass rate under 90%"}')
+    for argv, stdin in ((["-d", body.read_text()], None), (["-d", "@%s" % body], None), (["-d", "-"], body.read_text())):
+        code, out, err = run("api", "POST", "/agents/patient-agent/alerts", *argv, stdin=stdin)
+        assert code == 0, err
+        assert json.loads(out)["name"] == "Pass rate under 90%"
+    assert [c.body for c in api.calls("/v1/agents/patient-agent/alerts", "POST")] == [{"name": "Pass rate under 90%"}] * 3
+
+    code, out, _ = run("api", "DELETE", "/alerts/7f8091a2-3c4d-4e5f-8061-7c8d9e0f1a2b")
+    assert code == 0 and out == ""
+
+
+def test_api_sends_a_file_as_it_is(run, api, tmp_path):
+    handbook = tmp_path / "handbook.PDF"
+    handbook.write_bytes(b"%PDF-1.7 \x00\xff")
+    code, out, err = run("api", "POST", "/documents/files", "--file", str(handbook), "-q", "name=handbook.pdf", "-q", "agent=patient-agent")
+    assert code == 0, err
+    assert json.loads(out)["status"] == "processing"
+    sent = api.calls("/v1/documents/files")[0]
+    assert sent.raw == b"%PDF-1.7 \x00\xff" and sent.headers["content-type"] == "application/pdf" and sent.query["name"] == "handbook.pdf"
+
+
+def test_api_refuses_a_wrong_use(run, api):
+    for argv in (("LOOK", "/agents"), ("GET", "/agents", "-d", "{}"), ("POST", "/agents", "-d", "{"), ("POST", "/agents", "--all"), ("GET", "/agents", "-q", "open"), ("POST", "/documents/files", "--file", "/nowhere.pdf")):
+        assert run("api", *argv)[0] == 2, argv
+    assert api.calls() == []
+
+
+def test_run_is_eval_run(run, api):
+    code, out, err = run("run", "--agent", "patient-agent", "--dataset", DATASET, "--wait", "--json")
+    assert code == 0, err
+    assert json.loads(out)["status"] == "completed"

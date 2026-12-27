@@ -40,6 +40,12 @@ function readSecret(prompt: string): Promise<string> {
   });
 }
 
+async function readInput(): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string));
+  return Buffer.concat(chunks);
+}
+
 /** Best effort: the address is printed too, so without a screen, or over SSH, the person opens it on another computer. */
 function openUrl(url: string): void {
   const { env, platform } = process;
@@ -57,6 +63,7 @@ const io: CliIO = {
   },
   env: process.env,
   readSecret,
+  readInput,
   openUrl,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };

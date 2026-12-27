@@ -1,8 +1,8 @@
 """The ``caudals`` command line.
 
 Exit codes: 0 success, 1 an evaluation under ``--min-pass-rate``, failed,
-cancelled or still running at ``--timeout``, 2 a usage error, 3 an API,
-authentication or network error."""
+cancelled or still running at ``--timeout``, or a version that does not meet
+its conditions, 2 a usage error, 3 an API, authentication or network error."""
 
 from __future__ import annotations
 
@@ -17,6 +17,14 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 from ._client import CaudalsAPIError, CaudalsConnectionError, CaudalsError, Client, is_uuid
 from ._config import DEFAULT_BASE_URL, config_path, delete_config_file, read_config_file, resolve_base_url, write_config_file
 from ._login import approve_in_browser
+from ._output import UsageError
+from ._output import err as _err
+from ._output import out as _out
+from ._output import percent as _percent
+from ._output import print_json as _json
+from ._output import short as _short
+from ._output import table as _table
+from ._resources import add_resources
 from ._version import __version__
 
 EXIT_OK = 0
@@ -24,66 +32,6 @@ EXIT_BELOW_BAR = 1
 EXIT_USAGE = 2
 EXIT_API = 3
 TERMINAL = ("completed", "failed", "cancelled")
-
-
-class UsageError(Exception):
-    pass
-
-
-# ---------------------------------------------------------------------------
-# Output helpers
-# ---------------------------------------------------------------------------
-
-
-def _err(message: str) -> None:
-    print(message, file=sys.stderr, flush=True)
-
-
-def _out(message: str = "") -> None:
-    print(message, flush=True)
-
-
-def _json(value: Any) -> None:
-    _out(json.dumps(value, ensure_ascii=False, indent=2))
-
-
-def _percent(value: Any) -> str:
-    if value is None:
-        return "-"
-    try:
-        return "%.1f%%" % (float(value) * 100)
-    except (TypeError, ValueError):
-        return str(value)
-
-
-def _table(rows: Sequence[Sequence[Any]], headers: Sequence[str]) -> None:
-    cells = [[("" if c is None else str(c)) for c in row] for row in rows]
-    widths = [len(h) for h in headers]
-    for row in cells:
-        for i, cell in enumerate(row):
-            widths[i] = max(widths[i], len(cell))
-    _out("  ".join(h.upper().ljust(widths[i]) for i, h in enumerate(headers)).rstrip())
-    for row in cells:
-        _out("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
-
-
-def _short(value: Any, width: int = 60) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, dict):
-        messages = value.get("messages")
-        if isinstance(messages, list) and messages:
-            for message in reversed(messages):
-                if isinstance(message, dict) and message.get("role") == "user":
-                    value = message.get("content")
-                    break
-            else:
-                value = messages[-1].get("content") if isinstance(messages[-1], dict) else messages[-1]
-        elif "text" in value:
-            value = value["text"]
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    text = " ".join(text.split())
-    return text if len(text) <= width else text[: width - 1] + "…"
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +376,21 @@ def _rate(value: str) -> float:
     return rate
 
 
+def _add_run(run: argparse.ArgumentParser) -> None:
+    run.add_argument("--agent", required=True, help="agent slug or id")
+    run.add_argument("--dataset", required=True, help="dataset id or name")
+    run.add_argument("--dataset-version", help="dataset version (default: latest)")
+    run.add_argument("--agent-version", help="agent version to record")
+    run.add_argument("--metric", action="append", help="metric key; repeat for several (default: the dataset's)")
+    run.add_argument("--name", help="evaluation name")
+    run.add_argument("--wait", action="store_true", help="wait until it is scored")
+    run.add_argument("--min-pass-rate", type=_rate, help="exit 1 under this pass rate (0-1); implies --wait")
+    run.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait (default: 3600)")
+    run.add_argument("--poll-interval", type=float, default=2.0, help=argparse.SUPPRESS)
+    run.add_argument("--json", action="store_true", help="print the evaluation as JSON")
+    run.set_defaults(func=cmd_eval_run)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--api-key", default=argparse.SUPPRESS, help="API key (default: CAUDALS_API_KEY or the saved login)")
@@ -436,7 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="caudals",
         description="Caudals: trace, evaluate and monitor AI agents.",
-        epilog="Exit codes: 0 ok, 1 evaluation under the bar, failed, cancelled or still running at --timeout, 2 usage error, 3 API or network error.",
+        epilog="Exit codes: 0 ok, 1 evaluation under the bar, failed, cancelled or still running at --timeout, or a version that cannot go live, 2 usage error, 3 API or network error.",
     )
     parser.add_argument("--version", action="version", version="caudals %s (python)" % __version__)
     parser.add_argument("--api-key", default=None, help=argparse.SUPPRESS)
@@ -450,6 +413,7 @@ def build_parser() -> argparse.ArgumentParser:
     logout.set_defaults(func=cmd_logout)
 
     agents = commands.add_parser("agents", parents=[common], help="list the organization's agents")
+    agents.add_argument("action", nargs="?", choices=("list",), default="list", help=argparse.SUPPRESS)
     agents.add_argument("--json", action="store_true", help="print JSON")
     agents.set_defaults(func=cmd_agents)
 
@@ -482,19 +446,9 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="start a remote evaluation, where Caudals calls the agent through its connection",
     )
-    run.add_argument("--agent", required=True, help="agent slug or id")
-    run.add_argument("--dataset", required=True, help="dataset id or name")
-    run.add_argument("--dataset-version", help="dataset version (default: latest)")
-    run.add_argument("--agent-version", help="agent version to record")
-    run.add_argument("--metric", action="append", help="metric key; repeat for several (default: the dataset's)")
-    run.add_argument("--name", help="evaluation name")
-    run.add_argument("--wait", action="store_true", help="wait until it is scored")
-    run.add_argument("--min-pass-rate", type=_rate, help="exit 1 under this pass rate (0-1); implies --wait")
-    run.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait (default: 3600)")
-    run.add_argument("--poll-interval", type=float, default=2.0, help=argparse.SUPPRESS)
-    run.add_argument("--json", action="store_true", help="print the evaluation as JSON")
-    run.set_defaults(func=cmd_eval_run)
+    _add_run(run)
     evals.set_defaults(func=None, help_parser=evals)
+    _add_run(commands.add_parser("run", parents=[common], help="the same as eval run"))
 
     traces = commands.add_parser("traces", help="follow production traces")
     trace_commands = traces.add_subparsers(dest="traces_command", metavar="<command>")
@@ -514,6 +468,8 @@ def build_parser() -> argparse.ArgumentParser:
     results.add_argument("--failed", action="store_true", help="only cases that did not pass")
     results.add_argument("--json", action="store_true", help="print JSON")
     results.set_defaults(func=cmd_results)
+
+    add_resources(commands, common)
     return parser
 
 

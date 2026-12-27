@@ -7,6 +7,7 @@ import { VERSION, DEFAULT_BASE_URL } from "../version.js";
 import { bool, list, parseArgs, positiveInteger, positiveNumber, str, UsageError, type FlagSpec, type Parsed } from "./args.js";
 import { json, percent, short, table } from "./format.js";
 import { approveInBrowser } from "./login.js";
+import { isCommand, RESOURCES, type Command, type Context } from "./resources.js";
 
 export const EXIT_OK = 0;
 export const EXIT_EVALUATION = 1;
@@ -19,6 +20,8 @@ export interface CliIO {
   env: Record<string, string | undefined>;
   /** Reads a secret without echoing it (`login --api-key -`). */
   readSecret: (prompt: string) => Promise<string>;
+  /** The standard input whole (`api --data -`). */
+  readInput?: () => Promise<Buffer>;
   /** Opens a page in the person's browser, when there is one. */
   openUrl?: (url: string) => void;
   sleep: (ms: number) => Promise<void>;
@@ -40,7 +43,13 @@ Commands:
   login                                       Approve this computer in the browser and save its key
   login --api-key KEY                         Save a key you already have (- asks for it, hidden)
   logout                                      Remove the saved key
-  agents [--json]                             List agents
+  agents [list] [--json]                      List agents
+  versions list --agent A [--json]            List the versions of an agent
+  release --agent A --version N [--check] [--json]
+                                              Put a version live, if it meets its conditions
+  rules list --agent A [--json]               List the rules of an agent
+  documents list [--agent A] [--json]         List the documents your agents answer from
+  metrics list [--json]                       List metrics
   datasets list [--agent A] [--json]          List datasets
   datasets pull <dataset> [--version N] [-o file.jsonl] [--agent A]
                                               Write a dataset version as JSON Lines
@@ -51,7 +60,21 @@ Commands:
            [--timeout S] [--json]             Start an evaluation; wait for it with --wait or --min-pass-rate
   traces tail --agent A [--environment E] [--interval S] [--json]
                                               Follow new traces
+  run ...                                     The same as eval run
+  evaluations list [--agent A] [--json]       List evaluations
   results <evaluation-id> [--json] [--failed] Show an evaluation and its per-case verdicts
+  topics list --agent A [--json]              List what people ask an agent about
+  users list --agent A [--json]               List the people who write to an agent
+  questions list --agent A [--json]           List the questions asked of the conversations
+  issues list [--agent A] [--open | --status open|resolved|ignored] [--json]
+                                              List issues
+  issues get|close|reopen <issue> [--agent A] [--json]
+                                              An issue is its id, or its number with --agent
+  alerts list --agent A [--json]              List the alerts of an agent
+  automations list --agent A [--json]         List the automations of an agent
+  dashboards list [--agent A] [--json]        List dashboards
+  api <method> <path> [-d JSON|@file|-] [-q name=value]... [--file F] [--all]
+                                              Call any endpoint of the API and print its answer
 
 <dataset> is a dataset id, or a dataset name with --agent.
 
@@ -60,10 +83,10 @@ Every command takes:
   --base-url URL    Default CAUDALS_BASE_URL, then ${DEFAULT_BASE_URL}
 
 Exit codes: 0 success, 1 an evaluation under --min-pass-rate, failed or cancelled,
-2 a usage error, 3 an API, authentication or network error.
+or a version that does not meet its conditions, 2 a usage error, 3 an API, authentication or network error.
 `;
 
-class CommandContext {
+class CommandContext implements Context {
   constructor(
     readonly io: CliIO,
     readonly parsed: Parsed,
@@ -92,6 +115,10 @@ class CommandContext {
 
   get asJson(): boolean {
     return bool(this.parsed, "json");
+  }
+
+  async readInput(): Promise<Buffer> {
+    return this.io.readInput ? this.io.readInput() : Buffer.alloc(0);
   }
 }
 
@@ -143,7 +170,8 @@ async function logout(argv: string[], io: CliIO): Promise<number> {
 
 async function agents(argv: string[], io: CliIO): Promise<number> {
   const ctx = new CommandContext(io, parse(argv, { json: {} }));
-  noExtra(ctx.parsed, 0, "caudals agents [--json]");
+  if (ctx.parsed.positionals[0] === "list") ctx.parsed.positionals.shift();
+  noExtra(ctx.parsed, 0, "caudals agents [list] [--json]");
   const list = await ctx.client().listAgents();
   if (ctx.asJson) {
     ctx.out(json(list));
@@ -458,9 +486,28 @@ const COMMANDS: Record<string, (argv: string[], io: CliIO) => Promise<number>> =
   agents,
   datasets,
   eval: evalCommand,
+  run: (argv, io) => evalCommand(["run", ...argv], io),
   traces,
   results,
 };
+
+/** The command a line names, with what is left of it, or undefined when there is none. */
+function resourceCommand(name: string, rest: string[]): { command: Command; argv: string[] } | undefined {
+  const found = Object.hasOwn(RESOURCES, name) ? RESOURCES[name] : undefined;
+  if (!found) return undefined;
+  if (isCommand(found)) return { command: found, argv: rest };
+  const [action, ...argv] = rest;
+  const actions = Object.keys(found).join(", ");
+  if (action === undefined) throw new UsageError(`say what to do with ${name}: ${actions}`);
+  if (!Object.hasOwn(found, action)) throw new UsageError(`unknown command "${name} ${action}"; use ${actions}`);
+  return { command: found[action], argv };
+}
+
+async function runResource(command: Command, argv: string[], io: CliIO): Promise<number> {
+  const ctx = new CommandContext(io, parse(argv, command.flags));
+  noExtra(ctx.parsed, command.takes, command.usage);
+  return command.run(ctx);
+}
 
 function describe(err: unknown): string {
   if (err instanceof CaudalsAPIError) {
@@ -483,8 +530,8 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     io.stdout(`${VERSION}\n`);
     return EXIT_OK;
   }
-  const handler = COMMANDS[command];
-  if (!handler) {
+  const handler = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
+  if (!handler && !Object.hasOwn(RESOURCES, command)) {
     io.stderr(`caudals: unknown command "${command}". Run \`caudals --help\` for the list.\n`);
     return EXIT_USAGE;
   }
@@ -493,7 +540,9 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     return EXIT_OK;
   }
   try {
-    return await handler(rest, io);
+    if (handler) return await handler(rest, io);
+    const resource = resourceCommand(command, rest);
+    return resource ? await runResource(resource.command, resource.argv, io) : EXIT_USAGE;
   } catch (err) {
     if (err instanceof UsageError) {
       io.stderr(`caudals: ${err.message}\n`);

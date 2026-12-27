@@ -65,8 +65,11 @@ class Client:
         *,
         params: Optional[Dict[str, Any]] = None,
         json_body: Any = None,
+        content: Optional[bytes] = None,
+        content_type: str = "application/octet-stream",
         idempotency_key: Optional[str] = None,
     ) -> Any:
+        """``json_body`` is sent as JSON; ``content`` as it is, such as a document."""
         if not self.api_key:
             raise CaudalsAPIError(
                 401,
@@ -77,7 +80,7 @@ class Client:
         if params:
             clean = {k: v for k, v in params.items() if v is not None}
             if clean:
-                url += "?" + urllib.parse.urlencode(clean)
+                url += ("&" if "?" in path else "?") + urllib.parse.urlencode(clean)
         headers = {
             "Authorization": "Bearer " + self.api_key,
             "Accept": "application/json",
@@ -87,6 +90,9 @@ class Client:
         if json_body is not None:
             body, extra = _http.encode_json(json_body)
             headers.update(extra)
+        elif content is not None:
+            body = content
+            headers["Content-Type"] = content_type
         if method.upper() != "GET":
             headers["Idempotency-Key"] = idempotency_key or new_uuid()
         try:

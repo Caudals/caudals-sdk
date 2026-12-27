@@ -23,6 +23,10 @@ export interface Fixtures {
   evaluations: Json[];
   evaluation_results: Record<string, Json[]>;
   traces: Json[];
+  /** Lists by their path. */
+  lists: Record<string, Json[]>;
+  /** One answer by method and path; null is 204. */
+  answers: Record<string, Json | null>;
 }
 
 export function loadFixtures(): Fixtures {
@@ -301,6 +305,14 @@ export async function startMockApi(): Promise<MockApi> {
       otlp.push(body as Json);
       return send(res, 200, {});
     }
+
+    const answer = fixtures.answers[`${method} ${path}`];
+    if (answer === null) {
+      res.writeHead(204).end();
+      return;
+    }
+    if (answer) return send(res, 200, answer);
+    if (method === "GET" && fixtures.lists[path]) return page(res, fixtures.lists[path], query);
 
     if (method === "GET" && path === "/v1/me") return send(res, 200, fixtures.me);
     if (method === "GET" && path === "/v1/agents") return page(res, fixtures.agents, query);

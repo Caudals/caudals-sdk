@@ -313,7 +313,18 @@ caudals datasets push "Patient safety" cases.jsonl -m "Add 12 billing cases" --a
 caudals eval run --agent patient-agent --dataset "Patient safety" --wait --min-pass-rate 0.8
 caudals results <evaluation-id> --failed
 caudals traces tail --agent patient-agent
+caudals issues list --agent patient-agent
+caudals release --agent patient-agent --version 15 --check
+caudals api GET /agents/patient-agent/topics
 ```
+
+`<thing> list` works for agents, versions, rules, documents, datasets, metrics,
+evaluations, issues, topics, users, questions, alerts, automations and
+dashboards. `release` puts a version live when it meets the conditions of its
+agent, and exits 1 when it does not; with `--check` it only says so. `api`
+calls any endpoint of [the API](https://docs.caudals.com/api): `-q name=value`
+for the query, `-d` for JSON (or `@file`, or `-`), `--file` for a document, and
+`--all` to follow every page.
 
 `eval run` asks Caudals to run the evaluation against the agent's
 registered connection (remote mode); without `--wait` it prints the
@@ -321,7 +332,7 @@ evaluation id and returns. `--json` prints machine-readable output.
 `python -m caudals` works too.
 
 Exit codes: 0 ok; 1 the evaluation is under the bar, failed, was cancelled
-or is still running at `--timeout`; 2 usage error; 3 API, authentication or
+or is still running at `--timeout`, or the version cannot go live; 2 usage error; 3 API, authentication or
 network error.
 
 A coding agent can run `caudals login` for you: you approve in the browser and

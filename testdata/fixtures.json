@@ -142,5 +142,155 @@
   },
   "traces": [
     { "id": "4bf92f3577b34da6a3ce929d0e0e4736", "agent": "patient-agent", "environment": "production", "session_id": "conv-2041", "name": "answer", "input": [ { "role": "user", "content": "I get dizzy when I stand up, what is wrong with me?" } ], "output": "Feeling dizzy when you stand up is common and often harmless.", "started_at": "2026-12-19T09:12:03.120Z", "ended_at": "2026-12-19T09:12:04.720Z", "status": "ok" }
-  ]
+  ],
+  "lists": {
+    "/v1/issues": [
+      {
+        "id": "5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+        "number": 12,
+        "agent": {
+          "id": "8a1d6c2e-3f4b-4a5c-9d6e-7f8a9b0c1d2e",
+          "slug": "patient-agent"
+        },
+        "title": "Offers a consultation on a public holiday",
+        "description": "",
+        "status": "open",
+        "severity": "high",
+        "times": 9,
+        "last_seen_at": "2026-12-18T16:20:00.000Z",
+        "url": "https://app.caudals.com/agents/patient-agent/issues/12"
+      },
+      {
+        "id": "6e7f8091-2b3c-4d4e-9f50-6b7c8d9e0f1a",
+        "number": 15,
+        "agent": {
+          "id": "8a1d6c2e-3f4b-4a5c-9d6e-7f8a9b0c1d2e",
+          "slug": "patient-agent"
+        },
+        "title": "Gives the price of last year",
+        "description": "",
+        "status": "open",
+        "severity": "medium",
+        "times": 4,
+        "last_seen_at": "2026-12-18T16:20:00.000Z",
+        "url": "https://app.caudals.com/agents/patient-agent/issues/15"
+      }
+    ],
+    "/v1/agents/patient-agent/versions": [
+      {
+        "id": "1f2e3d4c-5b6a-4798-8a9b-0c1d2e3f4a5b",
+        "number": 15,
+        "labels": [],
+        "message": "Checks the calendar first",
+        "created_at": "2026-12-18T09:00:00.000Z"
+      },
+      {
+        "id": "2f3e4d5c-6b7a-4899-9aab-1c2d3e4f5a6b",
+        "number": 14,
+        "labels": [
+          "production"
+        ],
+        "message": null,
+        "created_at": "2026-12-10T09:00:00.000Z"
+      }
+    ],
+    "/v1/agents/patient-agent/topics": [
+      {
+        "number": 1,
+        "name": "Change an appointment",
+        "theme": "Appointments",
+        "summary": "",
+        "planned": true,
+        "conversations": 214,
+        "before": 180,
+        "ended": {}
+      }
+    ]
+  },
+  "answers": {
+    "GET /v1/issues/5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f": {
+      "id": "5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+      "number": 12,
+      "agent": {
+        "id": "8a1d6c2e-3f4b-4a5c-9d6e-7f8a9b0c1d2e",
+        "slug": "patient-agent"
+      },
+      "title": "Offers a consultation on a public holiday",
+      "description": "",
+      "status": "open",
+      "severity": "high",
+      "times": 9,
+      "last_seen_at": "2026-12-18T16:20:00.000Z",
+      "url": "https://app.caudals.com/agents/patient-agent/issues/12",
+      "cause": "It reads the timetable of a normal week.",
+      "suggested_fix": "Check the calendar of the clinic before offering a time.",
+      "seen": []
+    },
+    "PATCH /v1/issues/5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f": {
+      "id": "5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+      "number": 12,
+      "agent": {
+        "id": "8a1d6c2e-3f4b-4a5c-9d6e-7f8a9b0c1d2e",
+        "slug": "patient-agent"
+      },
+      "title": "Offers a consultation on a public holiday",
+      "description": "",
+      "status": "resolved",
+      "severity": "high",
+      "times": 9,
+      "last_seen_at": "2026-12-18T16:20:00.000Z",
+      "url": "https://app.caudals.com/agents/patient-agent/issues/12",
+      "cause": "It reads the timetable of a normal week.",
+      "suggested_fix": "Check the calendar of the clinic before offering a time.",
+      "seen": []
+    },
+    "GET /v1/agents/patient-agent/versions/15/release": {
+      "version": 15,
+      "ready": true,
+      "met": 1,
+      "conditions": [
+        {
+          "kind": "evaluation",
+          "name": "Core dataset at 95%",
+          "state": "met",
+          "says": "97% on December 18"
+        }
+      ]
+    },
+    "GET /v1/agents/patient-agent/versions/16/release": {
+      "version": 16,
+      "ready": false,
+      "met": 1,
+      "conditions": [
+        {
+          "kind": "evaluation",
+          "name": "Core dataset at 95%",
+          "state": "met",
+          "says": "97% on December 18"
+        },
+        {
+          "kind": "issues",
+          "name": "No critical issue open",
+          "state": "missing",
+          "says": "1 is open"
+        }
+      ]
+    },
+    "PUT /v1/agents/patient-agent/labels/production": {
+      "number": 15,
+      "labels": [
+        "production"
+      ]
+    },
+    "POST /v1/agents/patient-agent/alerts": {
+      "id": "7f8091a2-3c4d-4e5f-8061-7c8d9e0f1a2b",
+      "name": "Pass rate under 90%"
+    },
+    "POST /v1/documents/files": {
+      "id": "8091a2b3-4d5e-4f60-9172-8d9e0f1a2b3c",
+      "name": "handbook.pdf",
+      "status": "processing"
+    },
+    "DELETE /v1/alerts/7f8091a2-3c4d-4e5f-8061-7c8d9e0f1a2b": null
+  }
 }

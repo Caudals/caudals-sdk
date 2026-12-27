@@ -264,9 +264,14 @@ npx caudals datasets push "Patient safety" patient-safety.jsonl --agent patient-
 npx caudals eval run --agent patient-agent --dataset "Patient safety" --min-pass-rate 0.8
 npx caudals traces tail --agent patient-agent
 npx caudals results <evaluation-id> --failed
+npx caudals issues list --agent patient-agent
+npx caudals release --agent patient-agent --version 15 --check
+npx caudals api GET /agents/patient-agent/topics
 ```
 
-`login` opens Caudals in the browser, where you compare a code and approve, and saves the key with mode `0600`. A coding agent can run it for you: the key never goes through the chat. `login --api-key -` takes a key you already have, hidden or from a pipe. Data goes to stdout and progress to stderr; `--json` prints JSON. Exit codes: `0` success, `1` an evaluation under `--min-pass-rate`, failed, cancelled or still running at `--timeout`, `2` a usage error, `3` an API, authentication or network error. The full list is in `caudals --help`.
+`<thing> list` works for agents, versions, rules, documents, datasets, metrics, evaluations, issues, topics, users, questions, alerts, automations and dashboards. `release` puts a version live when it meets the conditions of its agent, and exits 1 when it does not; with `--check` it only says so. `api` calls any endpoint of [the API](https://docs.caudals.com/api): `-q name=value` for the query, `-d` for JSON (or `@file`, or `-`), `--file` for a document, and `--all` to follow every page.
+
+`login` opens Caudals in the browser, where you compare a code and approve, and saves the key with mode `0600`. A coding agent can run it for you: the key never goes through the chat. `login --api-key -` takes a key you already have, hidden or from a pipe. Data goes to stdout and progress to stderr; `--json` prints JSON. Exit codes: `0` success, `1` an evaluation under `--min-pass-rate`, failed, cancelled or still running at `--timeout`, or a version that cannot go live, `2` a usage error, `3` an API, authentication or network error. The full list is in `caudals --help`.
 
 ## API at a glance
 

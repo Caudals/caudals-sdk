@@ -144,7 +144,7 @@ class MockAPI:
             def _serve(self) -> None:
                 api._dispatch(self)
 
-            do_GET = do_POST = do_PATCH = do_DELETE = _serve
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _serve
 
         return Handler
 
@@ -254,6 +254,12 @@ class MockAPI:
             if status != "approved":
                 return 200, {"status": status}
             return 200, {"status": status, "api_key": VALID_KEY, "organization": self.fixtures["me"]["organization"]}
+        answers = self.fixtures["answers"]
+        if "%s %s" % (method, path) in answers:
+            answer = answers["%s %s" % (method, path)]
+            return (204, None) if answer is None else (200, answer)
+        if method == "GET" and path in self.fixtures["lists"]:
+            return 200, self._page(self.fixtures["lists"][path], query)
         head = parts[0] if parts else ""
         if head == "ingest" and method == "POST":
             return self._ingest(body)

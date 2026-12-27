@@ -154,7 +154,15 @@ export class CaudalsClient {
   async request<T = unknown>(
     method: string,
     path: string,
-    options: { query?: Query; body?: unknown; idempotencyKey?: string } = {},
+    options: {
+      query?: Query;
+      /** Sent as JSON. */
+      body?: unknown;
+      /** Sent as it is, such as a document. */
+      content?: Buffer;
+      contentType?: string;
+      idempotencyKey?: string;
+    } = {},
   ): Promise<T> {
     if (!this.apiKey) {
       throw new CaudalsError("No API key: set CAUDALS_API_KEY, pass apiKey, or run `caudals login`.");
@@ -168,10 +176,13 @@ export class CaudalsClient {
       Accept: "application/json",
       "User-Agent": userAgent(),
     };
-    let body: string | undefined;
+    let body: Buffer | string | undefined;
     if (options.body !== undefined) {
       body = JSON.stringify(options.body);
       headers["Content-Type"] = "application/json";
+    } else if (options.content) {
+      body = options.content;
+      headers["Content-Type"] = options.contentType ?? "application/octet-stream";
     }
     if (method !== "GET") headers["Idempotency-Key"] = options.idempotencyKey ?? uuid4();
     let response;
