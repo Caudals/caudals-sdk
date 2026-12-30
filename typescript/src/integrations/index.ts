@@ -112,6 +112,21 @@ function loadCjs(name: string, req: NodeRequire | undefined): unknown {
   }
 }
 
+/**
+ * The ES module copy, loaded at once. Node can since 20.19 and 22.12, and gives the same copy as an `import`. Undefined
+ * in an older Node, or when the module waits for something while it loads.
+ */
+export function loadEsmNow(pkg: PackageInfo): unknown {
+  const entry = (process.features as { require_module?: boolean }).require_module ? esmEntry(pkg) : undefined;
+  if (!entry || !existsSync(entry)) return undefined;
+  try {
+    return createRequire(join(pkg.dir, "package.json"))(entry);
+  } catch (err) {
+    safeLog("debug", `could not load ${entry} at once`, err);
+    return undefined;
+  }
+}
+
 async function loadEsm(name: string, pkg: PackageInfo | undefined): Promise<unknown> {
   if (pkg) {
     const entry = esmEntry(pkg);
@@ -137,10 +152,10 @@ const LIBRARIES: Array<{ key: keyof AutoInstrumentOptions; names: string[]; appl
 ];
 
 /**
- * Instruments what the application has installed. CommonJS copies are patched
- * now; ES module copies, which only load asynchronously, are patched in the
- * returned promise (`ready()` waits for it). Both copies are patched because
- * an application can load either.
+ * Instruments what the application has installed. Both copies of a library, the
+ * CommonJS one and the ES module, are patched now, because an application can
+ * load either. Where Node cannot load an ES module at once, that copy is patched
+ * in the returned promise (`ready()` waits for it).
  */
 export function autoInstrument(options: AutoInstrumentOptions = {}): Promise<void> {
   const req = appRequire();
@@ -152,6 +167,11 @@ export function autoInstrument(options: AutoInstrumentOptions = {}): Promise<voi
       if (!pkg) continue;
       const cjs = loadCjs(name, req);
       if (cjs) lib.apply(cjs);
+      const esmNow = loadEsmNow(pkg);
+      if (esmNow) {
+        lib.apply(esmNow);
+        break;
+      }
       pending.push(
         loadEsm(name, pkg).then(
           (esm) => {

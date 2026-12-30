@@ -146,6 +146,38 @@ def test_results_are_uploaded_in_batches_of_100(evaluating):
     assert len(result.results) == 230
 
 
+def test_a_question_written_as_text_reaches_every_kind_of_agent(evaluating):
+    api = evaluating
+    client = caudals.Client(api_key=VALID_KEY, base_url=api.url)
+    dataset = client.create_dataset("patient-agent", "Texts", cases=[{"key": "T-1", "input": {"text": "Do you open on Sundays?"}}, {"key": "T-2", "input": {"text": "Hello"}, "scenario": {"goal": "Book", "max_turns": 2}}])
+    heard = []
+
+    def by_question(question):
+        heard.append(question)
+        return "ok"
+
+    def by_messages(messages):
+        heard.append([m["content"] for m in messages])
+        return "ok"
+
+    def by_input(value):
+        heard.append((value["text"], value["messages"][-1]["content"]))
+        return "ok"
+
+    def by_case(case):
+        heard.append(case["input"]["messages"][0]["role"])
+        return "ok"
+
+    for agent in (by_question, by_messages, by_input, by_case):
+        caudals.evaluate(agent, dataset=dataset["id"], metrics=[lambda output: True], poll_interval=0.01, verbose=False)
+    assert heard == ["Do you open on Sundays?", ["Do you open on Sundays?"], ("Do you open on Sundays?",) * 2, "user"]
+
+    # The first message of the question is answered before the simulated user says anything.
+    heard.clear()
+    caudals.evaluate(by_messages, dataset=dataset["id"], metrics=[lambda output: True], simulate_user=lambda scenario, messages: "For Monday", concurrency=1, poll_interval=0.01, verbose=False)
+    assert heard[1:] == [["Hello"], ["Hello", "ok", "For Monday"]]
+
+
 async def test_aevaluate_with_an_async_agent(evaluating):
     running = []
 

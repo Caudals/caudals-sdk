@@ -4,6 +4,21 @@ All notable changes to the `caudals` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.1 (2026-12-30)
+
+- The first model call of an app written with ES modules is recorded. `init()`
+  now patches those copies of the libraries at once, as it did with CommonJS,
+  in Node 20.19, 22.12 and later. An older Node still needs `await ready()`
+  before the first call.
+- `evaluate` gives your agent every question both as `messages` and as `text`,
+  however the dataset holds it. A question written as a text came without
+  `messages`, so an agent that read them failed on it.
+- With `simulateUser`, your agent answers the first message that the question
+  brings before the simulated user writes another.
+- "Could not reach" says why when a name has several addresses.
+- `caudals datasets push` says when nothing changed and there is no new
+  version.
+
 ## 0.3.0 (2026-12-27)
 
 - `playground()` offers a function to the playground of Caudals, and

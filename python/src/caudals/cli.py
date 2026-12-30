@@ -173,10 +173,11 @@ def cmd_datasets_push(args: argparse.Namespace) -> int:
         return EXIT_OK
     published = client.publish_dataset_version(dataset["id"], cases, args.message) or {}
     number = published.get("number") or published.get("version") or published.get("latest_version")
-    _err(
-        "Published %s %s with %d cases"
-        % (dataset.get("name") or dataset["id"], "v%s" % number if number else "a new version", len(cases))
-    )
+    name = dataset.get("name") or dataset["id"]
+    if published.get("unchanged"):
+        _err("Nothing changed: %s is still v%s" % (name, number))
+    else:
+        _err("Published %s %s with %d cases" % (name, "v%s" % number if number else "a new version", len(cases)))
     if args.json:
         _json(published)
     return EXIT_OK
