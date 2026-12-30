@@ -3,6 +3,8 @@
  * plain objects, cycles and functions are dropped, binary data is summarized
  * and strings over 256 KB are cut, so one large field cannot break a batch.
  */
+import { nameOfLive } from "./kinds.js";
+import { isRecord } from "./usage.js";
 
 export const MAX_STRING_BYTES = 256 * 1024;
 export const TRUNCATION_MARK = "…[truncated]";
@@ -79,6 +81,8 @@ function convert(value: unknown, depth: number, seen: WeakSet<object>): JsonValu
     if (value instanceof Set) {
       return convert(Array.from(value), depth, seen);
     }
+    const live = nameOfLive(obj);
+    if (live !== undefined) return live;
     const maybeJson = (value as { toJSON?: unknown }).toJSON;
     if (typeof maybeJson === "function") {
       try {
@@ -88,7 +92,6 @@ function convert(value: unknown, depth: number, seen: WeakSet<object>): JsonValu
         // Fall through to the plain-object conversion.
       }
     }
-    // Streams, promises and other live objects carry no useful data.
     if (typeof (value as { then?: unknown }).then === "function") return "[promise]";
     const out: { [key: string]: JsonValue } = {};
     for (const key of Object.keys(obj)) {
@@ -127,6 +130,18 @@ export function safeStringify(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+/** Text out of message content: a string, or a list of parts with `text`. */
+export function contentText(content: unknown): string | undefined {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const parts = content
+      .map((p) => (typeof p === "string" ? p : isRecord(p) && typeof p.text === "string" ? p.text : undefined))
+      .filter((p): p is string => p !== undefined);
+    return parts.length > 0 ? parts.join("") : undefined;
+  }
+  return undefined;
 }
 
 /** Removes keys whose value is undefined, in place, and returns the object. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluate, metric, normalizeOutput, ThresholdError, trace, type TestCase } from "../src/index.js";
+import { evaluate, metric, normalizeOutput, ThresholdError, trace, type AgentFunction, type MetricFunction, type TestCase } from "../src/index.js";
 import { nodeTransport, type Transport } from "../src/http.js";
 import { setupHarness } from "./helpers.js";
 
@@ -193,6 +193,127 @@ describe("evaluate", () => {
       ["T-2", "Hello", "Hello"],
       ["T-2", "Hello", "Hello", "ok", "For Monday"],
     ]);
+  });
+
+  /** Runs an agent on one question and gives the result that was uploaded. */
+  async function uploaded(agent: AgentFunction, metrics: MetricFunction[] = []) {
+    h.setup();
+    const report = await evaluate({ agent: (input, testCase) => (testCase.key === "C-102" ? agent(input, testCase) : "ok"), dataset: DATASET, version: 1, metrics, pollIntervalMs: 1 });
+    const { results } = h.api.requestsTo(`/v1/evaluations/${report.id}/results`, "POST")[0].body as { results: Array<Record<string, any>> };
+    return { report, result: results.find((r) => r.output?.text !== "ok") as Record<string, any> };
+  }
+
+  it("uploads the tool calls, the context, the usage and the latency that the agent returns", async () => {
+    const seen: unknown[] = [];
+    const { result } = await uploaded(
+      () => ({
+        text: "Monday at 09:00 is free.",
+        toolCalls: [{ name: "lookup_slots", arguments: { day: "monday" }, result: ["09:00"] }, { name: "close" }],
+        context: ["We open at 09:00."],
+        usage: { input_tokens: 120, output_tokens: 18, cost_usd: 0.0021 },
+        latencyMs: 1600,
+      }),
+      [metric("looks-it-up", (output) => (seen.push(output.toolCalls?.[0]?.name, output.context), true))],
+    );
+    expect(result).toMatchObject({
+      output: { text: "Monday at 09:00 is free.", tool_calls: [{ name: "lookup_slots", arguments: { day: "monday" }, result: ["09:00"] }, { name: "close" }], context: ["We open at 09:00."] },
+      usage: { input_tokens: 120, output_tokens: 18, cost_usd: 0.0021 },
+      latency_ms: 1600,
+      error: null,
+    });
+    expect(seen).toContain("lookup_slots");
+    expect(seen).toContainEqual(["We open at 09:00."]);
+  });
+
+  it("reads the names of the API, no calls at all, and the shapes of the libraries", async () => {
+    const call = { name: "search", arguments: { q: "fees" } };
+    const cases: Array<[unknown, unknown]> = [
+      [{ text: "a", tool_calls: [], context: [] }, { text: "a", tool_calls: [], context: [] }],
+      [{ text: "a", tool_calls: [{ id: "1", type: "function", function: { name: "search", arguments: '{"q":"fees"}' } }] }, { text: "a", tool_calls: [call] }],
+      [{ text: "a", toolCalls: [{ toolCallId: "1", toolName: "search", input: { q: "fees" } }], toolResults: [{ toolCallId: "1", output: "20 €" }] }, { text: "a", tool_calls: [{ ...call, result: "20 €" }] }],
+      [{ toolCalls: [call] }, { text: "", tool_calls: [call] }],
+      [{ text: "a", context: "one passage" }, { text: "a", context: ["one passage"] }],
+      [{ text: "a", context: [{ pageContent: "from LangChain", metadata: {} }] }, { text: "a", context: ["from LangChain"] }],
+      [{ choices: [{ message: { role: "assistant", content: null, tool_calls: [{ function: { name: "search", arguments: '{"q":"fees"}' } }] } }] }, { text: "", tool_calls: [call] }],
+      // An agent of LangGraph: what it called since the question, with what came back.
+      [
+        {
+          messages: [
+            { role: "user", content: "before" },
+            { role: "assistant", content: "", tool_calls: [{ id: "0", name: "old", args: {} }] },
+            { role: "user", content: "fees?" },
+            { role: "assistant", content: "", tool_calls: [{ id: "1", name: "search", args: { q: "fees" } }] },
+            { role: "tool", content: "20 €", tool_call_id: "1" },
+            { role: "assistant", content: "It is 20 €" },
+          ],
+          context: { userId: 3 },
+          remaining: 4,
+        },
+        { messages: expect.any(Array), tool_calls: [{ ...call, result: "20 €" }] },
+      ],
+    ];
+    for (const [returned, output] of cases) expect((await uploaded(() => returned)).result).toMatchObject({ error: null, output });
+    // With nothing said about tools, the upload says nothing either: that is not the same as none.
+    expect(Object.keys((await uploaded(() => ({ text: "a" }))).result.output)).toEqual(["text"]);
+  });
+
+  it("makes a wrong shape an error of its question, with its name, and goes on with the others", async () => {
+    const wrong: Array<[unknown, string]> = [
+      [{ text: "a", toolCalls: "search" }, 'toolCalls is a list of { name, arguments, result }, not "search"'],
+      [{ text: "a", toolCalls: [{ arguments: {} }] }, "toolCalls[0] needs the name of the tool"],
+      [{ text: "a", toolCalls: ["search"] }, "toolCalls[0] is { name, arguments, result }"],
+      [{ text: "a", context: ["fine", 3] }, "context[1] is the text of a passage, not 3"],
+      [{ text: "a", context: { url: "x" } }, "context is a list"],
+      [{ text: "a", usage: { cost_usd: "0.1" } }, 'usage.cost_usd is a number, not "0.1"'],
+      [{ text: "a", latencyMs: -1 }, "latencyMs is a number of milliseconds, not -1"],
+      [{ text: 3, context: [] }, "text is a text, not 3"],
+    ];
+    for (const [returned, says] of wrong) {
+      const { report, result } = await uploaded(() => returned);
+      expect(result).toMatchObject({ output: null, error: { type: "TypeError", message: expect.stringContaining(`The answer to C-102 cannot be scored: ${says}`) } });
+      expect(report.status).toBe("completed");
+      expect(report.counts).toMatchObject({ errors: 1 });
+      expect(report.results.find((r) => r.caseKey === "C-102")?.error?.message).toContain("C-102");
+    }
+  });
+
+  it("reads an answer that comes as a stream or a response", async () => {
+    const text = (value: string) => ({ error: null, output: { text: value } });
+    expect((await uploaded(async function* () {
+      yield "Mon";
+      yield "day";
+    })).result).toMatchObject(text("Monday"));
+    expect((await uploaded(async () => new Response("Monday"))).result).toMatchObject(text("Monday"));
+    expect((await uploaded(async () => Response.json({ text: "Monday", toolCalls: [{ name: "search" }] }))).result.output).toEqual({ text: "Monday", tool_calls: [{ name: "search" }] });
+    expect((await uploaded(async () => new Response("no model", { status: 503 }))).result).toMatchObject({ output: null, error: { message: "The agent answered 503: no model" } });
+  });
+
+  it("adds up the tools of a conversation", async () => {
+    h.setup();
+    const report = await evaluate({
+      agent: (input) => ({ text: "Tell me more", toolCalls: [{ name: `turn-${input.messages!.length}` }], context: ["p"], usage: { cost_usd: 0.5 }, latencyMs: 10 }),
+      dataset: DATASET,
+      simulateUser: ({ turn }) => (turn < 3 ? "And then?" : null),
+      pollIntervalMs: 1,
+    });
+    const { results } = h.api.requestsTo(`/v1/evaluations/${report.id}/results`, "POST")[0].body as { results: Array<Record<string, any>> };
+    const conversation = results.find((r) => r.output.messages);
+    expect(conversation).toMatchObject({ output: { text: "Tell me more", tool_calls: [{ name: "turn-1" }, { name: "turn-3" }], context: ["p", "p"] }, usage: { cost_usd: 1 }, latency_ms: 20 });
+  });
+
+  it("splits uploads that would be too large for one call", async () => {
+    h.setup();
+    const passage = "x".repeat(250_000);
+    const report = await evaluate({ agent: () => ({ text: "ok", context: Array(8).fill(passage) }), dataset: DATASET, pollIntervalMs: 1 });
+    const posts = h.api.requestsTo(`/v1/evaluations/${report.id}/results`, "POST");
+    expect(posts.map((p) => (p.body as { results: unknown[] }).results.length)).toEqual([2, 1]);
+  });
+
+  it("cancels the evaluation when its results cannot be sent", async () => {
+    h.setup();
+    const refuse: Transport = async (req) => (req.url.endsWith("/results") ? { status: 400, headers: {}, body: Buffer.from('{"error":{"code":"invalid_request","message":"no"}}') } : nodeTransport(req));
+    await expect(evaluate({ agent: () => "ok", dataset: DATASET, transport: refuse, pollIntervalMs: 1 })).rejects.toMatchObject({ status: 400 });
+    expect(h.api.requests.filter((r) => r.method === "POST" && r.path.endsWith("/cancel"))).toHaveLength(1);
   });
 
   it("uploads results in batches of 100 and reads paginated cases", async () => {

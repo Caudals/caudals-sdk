@@ -1,4 +1,4 @@
-import { gzipBuffer, nodeTransport, sendWithRetry, type HttpResponse, type RetryOptions, type Transport } from "./http.js";
+import { gzipBuffer, isRetryableStatus, nodeTransport, sendWithRetry, type HttpResponse, type RetryOptions, type Transport } from "./http.js";
 import { safeLog, warnOnce } from "./logger.js";
 import { SDK_NAME, VERSION, userAgent } from "./version.js";
 
@@ -79,6 +79,7 @@ export class Exporter {
   private timer?: NodeJS.Timeout;
   private flushChain: Promise<void> = Promise.resolve();
   private flushScheduled = false;
+  private flushing = 0;
   private closed = false;
   private readonly counters = { dropped: 0, sent: 0, rejected: 0, failed: 0, requests: 0 };
 
@@ -123,17 +124,26 @@ export class Exporter {
     return { queued: this.queue.length, ...this.counters };
   }
 
-  /** Sends everything queued, in order. Resolves when done; never rejects. */
-  flush(): Promise<void> {
+  /**
+   * Sends everything queued, in order. Resolves when done; never rejects. When
+   * the API does not answer after the retries it stops, and what is still
+   * queued waits for the next flush. With `withinMs` it gives up after that time.
+   */
+  flush(withinMs?: number): Promise<void> {
     const run = async (): Promise<void> => {
       this.flushScheduled = false;
+      const deadline = withinMs === undefined ? undefined : Date.now() + withinMs;
       while (this.queue.length > 0) {
         const batch = this.takeBatch();
         if (batch.length === 0) break;
-        await this.sendBatch(batch);
+        if (!(await this.sendBatch(batch, deadline))) break;
       }
     };
-    this.flushChain = this.flushChain.then(run, run).catch((err) => safeLog("error", "flush failed", err));
+    this.flushing++;
+    this.flushChain = this.flushChain
+      .then(run, run)
+      .catch((err) => safeLog("error", "flush failed", err))
+      .finally(() => this.flushing--);
     return this.flushChain;
   }
 
@@ -145,6 +155,12 @@ export class Exporter {
     }
     await this.flush();
     this.closed = true;
+    const left = this.queue.length;
+    if (left > 0) {
+      this.queue.clear();
+      this.counters.failed += left;
+      safeLog("warn", `stopped with ${left} more events not sent`);
+    }
   }
 
   get isClosed(): boolean {
@@ -154,7 +170,7 @@ export class Exporter {
   private ensureTimer(): void {
     if (this.timer || this.closed) return;
     this.timer = setInterval(() => {
-      if (this.queue.length > 0) void this.flush();
+      if (this.queue.length > 0 && this.flushing === 0) void this.flush();
     }, this.opts.flushIntervalMs);
     // The timer must not keep the host process alive.
     this.timer.unref?.();
@@ -189,7 +205,8 @@ export class Exporter {
     return out;
   }
 
-  private async sendBatch(events: string[]): Promise<void> {
+  /** False when the API did not take them because it is down, so there is no use in sending more now. */
+  private async sendBatch(events: string[], deadline?: number): Promise<boolean> {
     const raw = Buffer.from(
       `{"sdk":${JSON.stringify({ name: SDK_NAME, version: VERSION })},"events":[${events.join(",")}]}`,
       "utf8",
@@ -212,10 +229,11 @@ export class Exporter {
     try {
       this.counters.requests++;
       response = await sendWithRetry(
-        this.opts.transport,
+        deadline === undefined ? this.opts.transport : (request) => this.opts.transport({ ...request, timeoutMs: Math.max(1, Math.min(this.opts.timeoutMs, deadline - Date.now())) }),
         { method: "POST", url: `${this.opts.baseUrl}/v1/ingest`, headers, body, timeoutMs: this.opts.timeoutMs },
         {
           ...this.opts.retry,
+          until: deadline,
           onRetry: (info) => {
             this.counters.requests++;
             safeLog("debug", `ingest retry ${info.attempt} in ${info.delayMs} ms`, info.status ?? info.error);
@@ -226,12 +244,12 @@ export class Exporter {
     } catch (err) {
       this.counters.failed += events.length;
       safeLog("warn", `could not send ${events.length} events to ${this.opts.baseUrl}:`, err);
-      return;
+      return false;
     }
-    await this.handleResponse(response, events);
+    return this.handleResponse(response, events, deadline);
   }
 
-  private async handleResponse(response: HttpResponse, events: string[]): Promise<void> {
+  private async handleResponse(response: HttpResponse, events: string[], deadline?: number): Promise<boolean> {
     const { status } = response;
     if (status >= 200 && status < 300) {
       let accepted = events.length;
@@ -252,13 +270,12 @@ export class Exporter {
         // A 2xx without a JSON body still means the events were accepted.
       }
       this.counters.sent += accepted;
-      return;
+      return true;
     }
     if (status === 413 && events.length > 1) {
       const half = Math.ceil(events.length / 2);
-      await this.sendBatch(events.slice(0, half));
-      await this.sendBatch(events.slice(half));
-      return;
+      const first = await this.sendBatch(events.slice(0, half), deadline);
+      return (await this.sendBatch(events.slice(half), deadline)) && first;
     }
     this.counters.failed += events.length;
     const detail = describeError(response);
@@ -267,6 +284,7 @@ export class Exporter {
     } else {
       safeLog("warn", `ingest answered ${status}${detail ? ` ${detail}` : ""}; dropped ${events.length} events`);
     }
+    return !isRetryableStatus(status);
   }
 }
 

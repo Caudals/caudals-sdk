@@ -4,6 +4,37 @@ All notable changes to the `caudals` Python package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.2 (2026-12-30)
+
+- `evaluate` sends what your function returns beside the text: `tool_calls`
+  (`[{"name", "arguments", "result"}]`), `context` (the text of each passage),
+  `usage` (`input_tokens`, `output_tokens`, `cost_usd`) and `latency_ms`. The
+  metrics about tools and searches could not be scored from code. The tool
+  calls of OpenAI and LangChain, and those in `messages`, are read too. A key
+  of the wrong shape is an error of its case that says what is wrong.
+- `evaluate` and `@caudals.playground` read an answer that comes as a
+  generator, a stream or an HTTP response. The text was the name of the object.
+- `trace` follows a generator, a coroutine or a future that a function returns
+  until it ends. It ended the trace at once and recorded the object's name.
+- A trace never holds the insides of a stream, or the headers of an HTTP
+  request or response.
+- The whole text of a long stream is recorded. It was cut after 1,000 pieces.
+- Half an emoji, as a text cut in the wrong place has, lost every event sent
+  with it and stopped `evaluate`.
+- Results with long passages go in several calls when one would be too large,
+  and requests with text that is not Latin stay under the limit.
+- The SDK says how many events were not sent when a program ends without
+  reaching Caudals.
+- `caudals … | head` ends without an error, and with the exit code of the
+  command.
+- The command line says so when the base URL is not the API. It said that
+  there was nothing yet, with exit code 0.
+- `caudals results` shows why a case could not be judged. It failed on it.
+- `caudals datasets push` reads files that start with a byte order mark, and a
+  file that cannot be read or written is a usage error.
+- A broken answer from a proxy is retried and explained.
+- Lists show `-` where there is nothing.
+
 ## 0.3.1 (2026-12-30)
 
 - `evaluate` gives your agent every question both as `messages` and as `text`,

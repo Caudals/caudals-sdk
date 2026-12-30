@@ -59,6 +59,8 @@ export function parseArgs(argv: string[], spec: Record<string, FlagSpec>): Parse
     if (value === undefined) {
       if (i + 1 >= argv.length) throw new UsageError(`--${name} needs a value`);
       value = argv[++i];
+      // `--agent --json` forgot the agent. A value that does start like an option goes after an equals sign.
+      if (value.startsWith("--") && Object.hasOwn(spec, value.slice(2).split("=")[0])) throw new UsageError(`--${name} needs a value`);
     }
     if (s.multiple) {
       const list = (flags[name] as string[] | undefined) ?? [];

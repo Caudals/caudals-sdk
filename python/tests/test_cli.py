@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import time
 
 import pytest
 
-from caudals import _config, _login, cli
+from caudals import _config, _http, _login, cli
 from conftest import VALID_KEY
 
 DATASET = "4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b8c"
@@ -40,7 +41,7 @@ def test_help_and_version(capsys):
     assert cli.main(["--help"]) == 0
     assert "eval" in capsys.readouterr().out
     assert cli.main(["--version"]) == 0
-    assert "caudals 0.3.1" in capsys.readouterr().out
+    assert "caudals 0.3.2" in capsys.readouterr().out
     assert cli.main([]) == 2
     assert cli.main(["bogus"]) == 2
 
@@ -200,6 +201,40 @@ def test_datasets_push_validates_the_file(run, tmp_path):
     assert code == 2  # -m is required
 
 
+def test_datasets_push_reads_a_file_of_windows_and_refuses_what_is_not_text(run, api, tmp_path):
+    path = tmp_path / "cases.jsonl"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"key": "C-140", "input": {"messages": []}}).encode() + b"\r\n")
+    code, _, err = run("datasets", "push", DATASET, str(path), "-m", "From Windows")
+    assert code == 0, err
+    assert api.calls("/v1/datasets/%s/versions" % DATASET, "POST")[0].body["cases"][0]["key"] == "C-140"
+    path.write_bytes(b'{"key": "\xff"}')
+    code, _, err = run("datasets", "push", DATASET, str(path), "-m", "x")
+    assert code == 2 and "not UTF-8" in err
+
+
+def test_datasets_pull_to_a_place_it_cannot_write(run, tmp_path):
+    code, _, err = run("datasets", "pull", DATASET, "-o", str(tmp_path / "nowhere" / "cases.jsonl"))
+    assert code == 2 and "Cannot write" in err
+
+
+def test_lists_show_dates_and_a_dash_for_what_is_missing(run):
+    for command in (("agents",), ("datasets", "list"), ("evaluations", "list")):
+        code, out, _ = run(*command)
+        assert code == 0 and re.search(r"\b\d{4}-\d\d-\d\d\b", out) and not re.search(r"\dT\d", out)
+        assert re.search(r"\dT\d", run(*command, "--json")[1])
+    assert run("versions", "list", "--agent", "patient-agent")[1].splitlines()[1].split()[1] == "-"
+
+
+@pytest.mark.parametrize("command", [("agents",), ("issues", "list"), ("results", EVALUATION), ("login", "--api-key", VALID_KEY), ("login",)])
+def test_says_so_when_the_address_is_not_the_api(command, capsys, monkeypatch):
+    monkeypatch.setattr(_http, "request", lambda *args, **kwargs: _http.Response(200, {}, b"<html>Welcome</html>"))
+    key = () if command[0] == "login" else ("--api-key", VALID_KEY)
+    assert cli.main([*command, *key, "--base-url", "https://caudals.example"]) == 3
+    out, err = capsys.readouterr()
+    assert "https://caudals.example did not answer with JSON, so it is not the Caudals API: check the base URL" in err
+    assert not _config.config_path().exists()
+
+
 def test_eval_run_without_wait_prints_the_id(run, api):
     code, out, err = run("eval", "run", "--agent", "patient-agent", "--dataset", "Patient safety")
     assert code == 0
@@ -243,6 +278,18 @@ def test_results(run):
     assert len(json.loads(out)["results"]) == 4
 
 
+def test_results_say_why_a_case_could_not_be_judged(run, monkeypatch):
+    rows = [
+        {"case_key": "C-1", "verdict": "error", "error": "TimeoutError: no answer in 30 s"},
+        {"case_key": "C-2", "verdict": "error", "error": {"type": "TimeoutError", "message": "no answer in 40 s"}},
+        {"case_key": "C-3", "verdict": "error"},
+    ]
+    monkeypatch.setattr(cli.Client, "list_results", lambda self, id: rows)
+    code, out, _ = run("results", EVALUATION)
+    assert code == 0
+    assert "no answer in 30 s" in out and "no answer in 40 s" in out
+
+
 def test_results_not_found(run):
     code, _, err = run("results", "00000000-0000-4000-8000-000000000000")
     assert code == 3 and "404 not_found" in err
@@ -263,6 +310,28 @@ def test_traces_tail(run, api):
     assert [t["name"] for t in lines] == ["answer", "later"]
     polls = [c for c in api.calls("/v1/traces") if c.query.get("order") == "asc"]
     assert polls and polls[-1].query["since"]
+
+
+def piped(api, *argv):
+    """Runs the command as `caudals … | true` does: nobody reads its output."""
+    read, write = os.pipe()
+    os.close(read)
+    env = {**os.environ, "CAUDALS_API_KEY": VALID_KEY, "CAUDALS_BASE_URL": api.url}
+    try:
+        return subprocess.run([sys.executable, "-m", "caudals", *argv], stdout=write, stderr=subprocess.PIPE, text=True, env=env, timeout=60)
+    finally:
+        os.close(write)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pipes break in another way there")
+def test_a_command_ends_well_when_nobody_reads_its_output(api):
+    done = piped(api, "agents")
+    assert (done.returncode, done.stderr) == (0, "")
+    tail = piped(api, "traces", "tail", "--agent", "patient-agent")
+    assert tail.returncode == 0 and "Broken" not in tail.stderr
+    # What it has to say with its exit code, it still says.
+    bar = piped(api, "eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--min-pass-rate", "0.8", "--poll-interval", "0.01")
+    assert bar.returncode == 1 and "Broken" not in bar.stderr
 
 
 def test_no_key_is_an_auth_error(run):

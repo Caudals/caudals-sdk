@@ -1,8 +1,10 @@
 /** `playground()`: a function of yours that people run from the playground of Caudals while `caudals serve` is running. */
+import { readLive } from "./answer.js";
 import type { Message } from "./client.js";
 import { runInContext } from "./context.js";
 import { CaudalsError } from "./errors.js";
 import { normalizeOutput, type AgentOutput } from "./evaluate.js";
+import { isLive } from "./kinds.js";
 import { getConfig } from "./state.js";
 import { endTraceRecord, startTraceRecord } from "./tracing.js";
 
@@ -119,9 +121,10 @@ export function playground(name: string, second: unknown, third?: unknown): unkn
       const started = performance.now();
       const ms = () => Math.min(Math.round((performance.now() - started) * 10) / 10, LONGEST_S * 1000);
       try {
-        const raw = await runInContext({ trace, span: undefined, session: undefined }, async () =>
-          fn(text, { ...usual, ...call.parameters }, { messages: call.messages, conversation: call.conversation }),
-        );
+        const raw = await runInContext({ trace, span: undefined, session: undefined }, async () => {
+          const given = await fn(text, { ...usual, ...call.parameters }, { messages: call.messages, conversation: call.conversation });
+          return isLive(given) ? readLive(given) : given;
+        });
         const answer: ServedAnswer = { text: textOf(normalizeOutput(raw)).slice(0, 200_000), ms: ms(), ...partsOf(raw) };
         endTraceRecord(trace, { output: answer.text });
         const usage = Object.fromEntries(

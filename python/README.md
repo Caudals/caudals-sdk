@@ -92,6 +92,11 @@ span. `trace` works on sync and async functions and generators, and as a
 `with` block. It records the arguments as input and the return value as
 output (`capture_input=False` and `capture_output=False` turn that off).
 
+A function may also return a generator, a coroutine or a future: the trace ends
+when they do, and a generator leaves its text. An HTTP response leaves its body
+when it was already read, or its status. The stream object of a library comes
+back untouched and leaves no output in the trace; the model call inside has it.
+
 Span kinds: `llm`, `embedding`, `retrieval`, `rerank`, `tool`, `agent`,
 `handoff`, `guardrail`, `chain`, `function`.
 
@@ -207,6 +212,9 @@ nothing.
 `CAUDALS_ENABLED=false` turns everything off without code changes, for
 tests or local runs.
 
+Behind a proxy, set `HTTPS_PROXY`, and `NO_PROXY` for the hosts to reach
+directly.
+
 ### Redaction
 
 `mask` receives every value before it leaves the process: inputs, outputs,
@@ -278,8 +286,30 @@ Async functions work; use `await caudals.aevaluate(...)` inside an event
 loop.
 
 It may return a string, a `{"text": ...}` or `{"messages": [...]}` dict, a
-list of messages, a LangGraph state, or an OpenAI, Anthropic or Agents SDK
-result.
+list of messages, a LangGraph state, an OpenAI, Anthropic or Agents SDK
+result, or a generator or stream, which is read to its end.
+
+The metrics about tools and searches need to know what the agent called and
+found. Return it with the text:
+
+```python
+def patient_agent(question):
+    reply = my_agent.reply(question)
+    return {
+        "text": reply.text,
+        "tool_calls": [{"name": "lookup_slots", "arguments": {"day": "monday"}, "result": ["09:00"]}],
+        "context": [document.text for document in reply.documents],
+        "usage": {"input_tokens": 120, "output_tokens": 18, "cost_usd": 0.0021},
+        "latency_ms": 1600,
+    }
+```
+
+Every key is optional. An empty `tool_calls` says that no tool was called;
+without the key, Caudals knows nothing about tools. The tool calls that
+OpenAI and LangChain write are read too, and so are those in `messages`.
+`usage` and `latency_ms` win over what the trace of the case saw. A key of the
+wrong shape is an error of its case, which says what is wrong, and the others
+go on.
 
 Metrics are metric keys of your Caudals workspace (scored by Caudals) or
 functions (scored here). A code metric is called as `fn(output, case)` with

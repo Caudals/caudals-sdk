@@ -1,4 +1,5 @@
 import { readFileSync, unlinkSync } from "node:fs";
+import { notTheApi } from "../client.js";
 import { configFilePath, writeConfigFile } from "../config.js";
 import { CaudalsAPIError, CaudalsError } from "../errors.js";
 import { nodeTransport, sendWithRetry } from "../http.js";
@@ -55,6 +56,7 @@ async function post<T>(io: CliIO, baseUrl: string, path: string, body: unknown):
     parsed = undefined;
   }
   if (response.status >= 200 && response.status < 300 && parsed) return parsed as T;
+  if (response.status >= 200 && response.status < 300) throw new CaudalsError(notTheApi(baseUrl));
   const error = (parsed as { error?: { code?: string; message?: string } } | undefined)?.error;
   throw new CaudalsAPIError(error?.message ?? `HTTP ${response.status}`, response.status, error?.code ?? "internal", [], response.headers["x-request-id"]);
 }

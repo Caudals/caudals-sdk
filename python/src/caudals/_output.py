@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Any, Sequence
 
@@ -11,12 +12,31 @@ class UsageError(Exception):
     pass
 
 
+def _print(stream: Any, text: str) -> bool:
+    try:
+        stream.write(text)
+        stream.flush()
+        return True
+    except BrokenPipeError:
+        # `caudals … | head` closes the pipe before the end. The command still ends with its own exit code.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+        except (OSError, ValueError):
+            pass
+        return False
+
+
 def err(message: str) -> None:
-    print(message, file=sys.stderr, flush=True)
+    _print(sys.stderr, message + "\n")
 
 
-def out(message: str = "") -> None:
-    print(message, flush=True)
+def write(text: str) -> bool:
+    """False when nobody reads the output any more."""
+    return _print(sys.stdout, text)
+
+
+def out(message: str = "") -> bool:
+    return write(message + "\n")
 
 
 def print_json(value: Any) -> None:
@@ -33,7 +53,7 @@ def percent(value: Any) -> str:
 
 
 def table(rows: Sequence[Sequence[Any]], headers: Sequence[str]) -> None:
-    cells = [[("" if c is None else str(c)) for c in row] for row in rows]
+    cells = [[("-" if c is None or c == "" else str(c)) for c in row] for row in rows]
     widths = [len(h) for h in headers]
     for row in cells:
         for i, cell in enumerate(row):

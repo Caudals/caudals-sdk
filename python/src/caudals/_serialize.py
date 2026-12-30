@@ -15,6 +15,8 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, Optional
 
+from ._live import name_of_live
+
 MAX_STRING_BYTES = 256 * 1024
 TRUNCATION_MARK = "…[truncated]"
 _MAX_DEPTH = 24
@@ -112,6 +114,11 @@ def _convert(obj: Any, depth: int, seen: set) -> Any:
         return _convert(obj.value, depth + 1, seen)
     if isinstance(obj, _dt.timedelta):
         return obj.total_seconds()
+
+    if type(obj) not in (dict, list, tuple, set):
+        live = name_of_live(obj)
+        if live is not None:
+            return live
 
     key = id(obj)
     if key in seen:

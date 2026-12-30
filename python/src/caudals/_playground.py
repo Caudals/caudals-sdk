@@ -14,6 +14,7 @@ import typing
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ._client import CaudalsError
+from ._answer import needs_loop, read_async, read_live
 from ._evaluate import _usage, last_user_text, normalize_output, output_text
 from ._log import logger
 from ._serialize import to_jsonable
@@ -81,25 +82,32 @@ class Program:
         return answer
 
     def _call(self, trace: Trace, question: Any, extra: Dict[str, Any]) -> Any:
-        def call() -> Any:
+        def here(make: Callable[[], Any]) -> Any:
             token = activate(trace)
             try:
-                return self.fn(question, **extra)
+                return read_live(make())
             finally:
                 deactivate(token)
 
-        if not inspect.iscoroutinefunction(self.fn):
-            value = call()
-            return asyncio.run_coroutine_threadsafe(_wait(value), _loop()).result() if inspect.isawaitable(value) else value
-
-        async def answer() -> Any:
+        async def there(make: Callable[[], Any]) -> Any:
             token = activate(trace)
             try:
-                return await self.fn(question, **extra)
+                return await read_async(make())
             finally:
                 deactivate(token)
 
-        return asyncio.run_coroutine_threadsafe(answer(), _loop()).result()
+        def ask() -> Any:
+            return self.fn(question, **extra)
+
+        if inspect.iscoroutinefunction(self.fn):
+            value = asyncio.run_coroutine_threadsafe(there(ask), _loop()).result()
+            return here(lambda: value)
+        value = here(ask)
+        if not needs_loop(value):
+            return value
+        waiting = value
+        value = asyncio.run_coroutine_threadsafe(there(lambda: waiting), _loop()).result()
+        return here(lambda: value)
 
 
 _programs: Dict[str, Program] = {}
@@ -212,10 +220,6 @@ def describe(exc: BaseException) -> str:
     where = " in %s()" % frames[-1].name if frames and frames[-1].name != "<module>" else ""
     text = str(exc).strip()
     return ("%s%s%s" % (type(exc).__name__, where, ": " + text if text else ""))[:4000]
-
-
-async def _wait(value: Any) -> Any:
-    return await value
 
 
 # Coroutines of every call share one loop, so a client they share stays good.

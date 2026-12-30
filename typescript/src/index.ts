@@ -79,6 +79,7 @@ export type { PlaygroundCall, PlaygroundOptions, PlaygroundParameters, Playgroun
 export type { FeedbackOptions } from "./feedback.js";
 export type { AgentConfigOptions } from "./agent-config.js";
 export type {
+  AgentAnswer,
   AgentFunction,
   AgentOutput,
   CaseResult,
@@ -90,7 +91,7 @@ export type {
   SimulateUserFunction,
   SkippedCase,
 } from "./evaluate.js";
-export type { Agent, Dataset, Evaluation, EvaluationResult, Message, TestCase, TraceSummary } from "./client.js";
+export type { Agent, Dataset, Evaluation, EvaluationResult, Message, TestCase, ToolCall, TraceSummary } from "./client.js";
 export type { Stats, CoreOptions, MaskFn } from "./state.js";
 export type { InstrumentModules, AutoInstrumentOptions } from "./integrations/index.js";
 export { agentConfigFingerprint, canonicalJson } from "./fingerprint.js";

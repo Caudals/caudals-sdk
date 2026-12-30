@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from . import _http
-from ._client import CaudalsAPIError, CaudalsConnectionError, CaudalsError, _api_error
+from ._client import CaudalsAPIError, CaudalsConnectionError, CaudalsError, _api_error, not_the_api
 from ._config import config_path, write_config_file
 
 _AGENTS = ("claude-code", "codex", "gemini-cli", "antigravity", "opencode", "grok-build", "github-copilot", "cursor")
@@ -58,9 +58,12 @@ def _post(base_url: str, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
         raise CaudalsConnectionError("Could not reach %s: %s" % (base_url, exc)) from exc
     if not resp.ok:
         raise _api_error(resp)
-    answer = resp.json()
+    try:
+        answer = resp.json()
+    except ValueError:
+        answer = None
     if not isinstance(answer, dict):
-        raise CaudalsError("The API answered something that is not JSON.")
+        raise CaudalsError(not_the_api(base_url))
     return answer
 
 

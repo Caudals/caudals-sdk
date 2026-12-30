@@ -360,6 +360,17 @@ describe("AI SDK", () => {
     expect(toolParent).toBe(spans["calendar query"].id);
   });
 
+  it("keeps no more than 10,000 calls that never said they ended", async () => {
+    h.setup();
+    const t = new CaudalsTelemetryIntegration();
+    for (let i = 0; i <= 10_000; i++) t.onStart({ callId: `c${i}`, operationId: "ai.streamText", functionId: `call ${i}` });
+    t.onEnd({ callId: "c0", text: "late" });
+    await flush();
+    // The oldest made room: it was sent as it was, without waiting for its end.
+    expect(h.sent("span").map((s) => s.name)).toEqual(["call 0"]);
+    expect(h.sent("span")[0]).not.toHaveProperty("output");
+  });
+
   it("respects recordInputs and recordOutputs and records failures", async () => {
     h.setup();
     const t = new CaudalsTelemetryIntegration();

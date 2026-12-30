@@ -8,13 +8,17 @@ implicit trace that mirrors it. Spans and traces are sent once, when they end.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import contextvars
 import functools
 import inspect
 import threading
+import weakref
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ._ids import new_span_id, new_trace_id, normalize_trace_id
+from ._live import Collector, is_live, output_of
 from ._log import logger, warn_once
 from ._sdk import SDK, get_sdk
 from ._serialize import iso, now, to_jsonable
@@ -33,7 +37,6 @@ SPAN_KINDS = (
     "event",
 )
 _USAGE_FIELDS = ("input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens", "cost_usd")
-_MAX_GENERATOR_ITEMS = 1000
 
 
 class _Unset:
@@ -711,12 +714,6 @@ def _capture_args(sig: Optional[inspect.Signature], args: tuple, kwargs: dict) -
     return data
 
 
-def _collect(items: List[Any]) -> Any:
-    if items and all(isinstance(i, str) for i in items):
-        return "".join(items)
-    return items
-
-
 class _Scope:
     def __init__(
         self,
@@ -843,89 +840,16 @@ class _Scope:
                 return UNSET
             return _capture_args(sig, args, kwargs)
 
+        def opened(args: tuple, kwargs: dict) -> Tuple[Any, Collector]:
+            obj, token = scope._safe_open(name, capture(args, kwargs))
+            if token is not None:
+                deactivate(token)
+            return obj, Collector()
+
         if inspect.isasyncgenfunction(fn):
-
-            @functools.wraps(fn)
-            async def agen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                agen = fn(*args, **kwargs)
-                obj, _token = scope._safe_open(name, capture(args, kwargs))
-                if _token is not None:
-                    deactivate(_token)
-                items: List[Any] = []
-                method, value = agen.asend, None
-                while True:
-                    token = activate(obj.trace if isinstance(obj, Span) else obj, obj if isinstance(obj, Span) else None) if obj is not None else None
-                    try:
-                        item = await method(value)
-                    except StopAsyncIteration:
-                        if token is not None:
-                            deactivate(token)
-                        scope._close(obj, None, output=_collect(items))
-                        return
-                    except BaseException as exc:
-                        if token is not None:
-                            deactivate(token)
-                        scope._close(obj, None, error=exc)
-                        raise
-                    if token is not None:
-                        deactivate(token)
-                    if len(items) < _MAX_GENERATOR_ITEMS:
-                        items.append(item)
-                    try:
-                        value = yield item
-                        method = agen.asend
-                    except GeneratorExit:
-                        try:
-                            await agen.aclose()
-                        finally:
-                            scope._close(obj, None, output=_collect(items))
-                        raise
-                    except BaseException as exc:  # thrown in: forward it
-                        method, value = agen.athrow, exc
-
-            return agen_wrapper
-
+            return functools.wraps(fn)(scope._follow_async(fn, opened))
         if inspect.isgeneratorfunction(fn):
-
-            @functools.wraps(fn)
-            def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                gen = fn(*args, **kwargs)
-                obj, _token = scope._safe_open(name, capture(args, kwargs))
-                if _token is not None:
-                    deactivate(_token)
-                items: List[Any] = []
-                method, value = gen.send, None
-                while True:
-                    token = activate(obj.trace if isinstance(obj, Span) else obj, obj if isinstance(obj, Span) else None) if obj is not None else None
-                    try:
-                        item = method(value)
-                    except StopIteration as stop:
-                        if token is not None:
-                            deactivate(token)
-                        scope._close(obj, None, output=_collect(items))
-                        return stop.value
-                    except BaseException as exc:
-                        if token is not None:
-                            deactivate(token)
-                        scope._close(obj, None, error=exc)
-                        raise
-                    if token is not None:
-                        deactivate(token)
-                    if len(items) < _MAX_GENERATOR_ITEMS:
-                        items.append(item)
-                    try:
-                        value = yield item
-                        method = gen.send
-                    except GeneratorExit:
-                        try:
-                            gen.close()
-                        finally:
-                            scope._close(obj, None, output=_collect(items))
-                        raise
-                    except BaseException as exc:
-                        method, value = gen.throw, exc
-
-            return gen_wrapper
+            return functools.wraps(fn)(scope._follow(fn, opened))
 
         if inspect.iscoroutinefunction(fn):
 
@@ -937,8 +861,7 @@ class _Scope:
                 except BaseException as exc:
                     scope._close(obj, token, error=exc)
                     raise
-                scope._close(obj, token, output=result)
-                return result
+                return scope._finish(obj, token, result)
 
             return async_wrapper
 
@@ -950,10 +873,154 @@ class _Scope:
             except BaseException as exc:
                 scope._close(obj, token, error=exc)
                 raise
-            scope._close(obj, token, output=result)
-            return result
+            return scope._finish(obj, token, result)
 
         return sync_wrapper
+
+    # -- what a function returns before its work is done ---------------------
+
+    def _finish(self, obj: Any, token: Any, result: Any) -> Any:
+        """Closes with the result. A generator, a coroutine or a future has not
+        run yet: it is followed until its end. The stream of a library cannot be
+        followed without touching it, so it leaves no output."""
+        try:
+            if obj is None or not is_live(result):
+                self._close(obj, token, output=result)
+                return result
+            follow = self._following(obj, result)
+        except Exception as exc:
+            logger.debug("Caudals: could not follow what %r returned: %s", obj, exc)
+            follow = None
+        if follow is None:
+            output = output_of(result)
+            self._close(obj, token, output=UNSET if output is None else output)
+            return result
+        if token is not None:
+            deactivate(token)
+        return follow
+
+    def _following(self, obj: Any, result: Any) -> Any:
+        """Something of the same type to give back, or None."""
+        if isinstance(result, (asyncio.Future, concurrent.futures.Future)):
+            result.add_done_callback(functools.partial(self._settle, obj))
+            return result
+        seen = Collector()
+        if inspect.isgenerator(result):
+            follow = self._follow(lambda: result, lambda args, kwargs: (obj, seen))()
+        elif inspect.isasyncgen(result):
+            follow = self._follow_async(lambda: result, lambda args, kwargs: (obj, seen))()
+        elif inspect.iscoroutine(result):
+            follow = self._await(obj, result)
+        else:
+            return None
+        follow.__name__, follow.__qualname__ = result.__name__, result.__qualname__
+        # Nobody may ever read it.
+        weakref.finalize(follow, lambda: self._close(obj, None, output=seen.output() or UNSET))
+        return follow
+
+    def _settle(self, obj: Any, future: Any) -> None:
+        try:
+            if future.cancelled():
+                error: Optional[BaseException] = asyncio.CancelledError()
+            else:
+                # exception() would count as reading the error, and asyncio would no longer say that nobody did.
+                error = getattr(future, "_exception", None)
+            self._close(obj, None, output=UNSET if error else future.result(), error=error)
+        except Exception as exc:
+            logger.debug("Caudals: could not read %r: %s", future, exc)
+            self._close(obj, None)
+
+    async def _await(self, obj: Any, coroutine: Any) -> Any:
+        token = _resume(obj)
+        try:
+            result = await coroutine
+        except BaseException as exc:
+            self._close(obj, token, error=exc)
+            raise
+        return self._finish(obj, token, result)
+
+    def _follow_async(self, fn: Callable, opened: Callable[[tuple, dict], Tuple[Any, Collector]]) -> Callable:
+        scope = self
+
+        async def agen_wrapper(*args: Any, **kwargs: Any) -> Any:
+            agen = fn(*args, **kwargs)
+            obj, seen = opened(args, kwargs)
+            method, value = agen.asend, None
+            while True:
+                token = _resume(obj)
+                try:
+                    item = await method(value)
+                except StopAsyncIteration:
+                    if token is not None:
+                        deactivate(token)
+                    scope._close(obj, None, output=seen.output())
+                    return
+                except BaseException as exc:
+                    if token is not None:
+                        deactivate(token)
+                    scope._close(obj, None, error=exc)
+                    raise
+                if token is not None:
+                    deactivate(token)
+                seen.add(item)
+                try:
+                    value = yield item
+                    method = agen.asend
+                except GeneratorExit:
+                    try:
+                        await agen.aclose()
+                    finally:
+                        scope._close(obj, None, output=seen.output())
+                    raise
+                except BaseException as exc:  # thrown in: forward it
+                    method, value = agen.athrow, exc
+
+        return agen_wrapper
+
+    def _follow(self, fn: Callable, opened: Callable[[tuple, dict], Tuple[Any, Collector]]) -> Callable:
+        scope = self
+
+        def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
+            gen = fn(*args, **kwargs)
+            obj, seen = opened(args, kwargs)
+            method, value = gen.send, None
+            while True:
+                token = _resume(obj)
+                try:
+                    item = method(value)
+                except StopIteration as stop:
+                    if token is not None:
+                        deactivate(token)
+                    scope._close(obj, None, output=seen.output())
+                    return stop.value
+                except BaseException as exc:
+                    if token is not None:
+                        deactivate(token)
+                    scope._close(obj, None, error=exc)
+                    raise
+                if token is not None:
+                    deactivate(token)
+                seen.add(item)
+                try:
+                    value = yield item
+                    method = gen.send
+                except GeneratorExit:
+                    try:
+                        gen.close()
+                    finally:
+                        scope._close(obj, None, output=seen.output())
+                    raise
+                except BaseException as exc:
+                    method, value = gen.throw, exc
+
+        return gen_wrapper
+
+
+def _resume(obj: Any) -> Any:
+    """Makes an open trace or span current again."""
+    if obj is None:
+        return None
+    return activate(obj.trace, obj) if isinstance(obj, Span) else activate(obj, None)
 
 
 class _NoopHandle:

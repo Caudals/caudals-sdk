@@ -24,6 +24,7 @@ from ._output import percent as _percent
 from ._output import print_json as _json
 from ._output import short as _short
 from ._output import table as _table
+from ._output import write as _write
 from ._resources import add_resources
 from ._serve import add_serve
 from ._version import __version__
@@ -121,34 +122,42 @@ def cmd_datasets_pull(args: argparse.Namespace) -> int:
     lines = "".join(json.dumps(case, ensure_ascii=False) + "\n" for case in cases)
     label = "v%s" % (dataset.get("latest_version") if version == "latest" else version)
     if args.output and args.output != "-":
-        with open(args.output, "w", encoding="utf-8") as handle:
-            handle.write(lines)
+        try:
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(lines)
+        except OSError as exc:
+            raise UsageError("Cannot write %s: %s" % (args.output, exc.strerror or exc))
         _err("Wrote %d cases of %s %s to %s" % (len(cases), dataset.get("name") or dataset["id"], label, args.output))
     else:
-        sys.stdout.write(lines)
-        sys.stdout.flush()
+        _write(lines)
     return EXIT_OK
 
 
 def read_jsonl(path: str) -> List[Dict[str, Any]]:
     try:
-        handle = sys.stdin if path == "-" else open(path, "r", encoding="utf-8")
+        if path == "-":
+            text = sys.stdin.read()
+        else:
+            with open(path, "r", encoding="utf-8") as handle:
+                text = handle.read()
     except OSError as exc:
         raise UsageError("Cannot read %s: %s" % (path, exc.strerror or exc))
+    except UnicodeDecodeError as exc:
+        raise UsageError("Cannot read %s: it is not UTF-8 (%s)" % (path, exc))
     cases = []
-    with handle:
-        for number, line in enumerate(handle, 1):
-            if not line.strip():
-                continue
-            try:
-                case = json.loads(line)
-            except ValueError as exc:
-                raise UsageError("%s line %d is not valid JSON: %s" % (path, number, exc))
-            if not isinstance(case, dict):
-                raise UsageError("%s line %d is not a JSON object" % (path, number))
-            if "input" not in case and "scenario" not in case:
-                raise UsageError("%s line %d has neither input nor scenario" % (path, number))
-            cases.append(case)
+    # Some editors of Windows start the file with a mark that is not JSON.
+    for number, line in enumerate(text[text.startswith("\ufeff") :].split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            case = json.loads(line)
+        except ValueError as exc:
+            raise UsageError("%s line %d is not valid JSON: %s" % (path, number, exc))
+        if not isinstance(case, dict):
+            raise UsageError("%s line %d is not a JSON object" % (path, number))
+        if "input" not in case and "scenario" not in case:
+            raise UsageError("%s line %d has neither input nor scenario" % (path, number))
+        cases.append(case)
     if not cases:
         raise UsageError("%s holds no cases" % path)
     return cases
@@ -308,7 +317,8 @@ def cmd_traces_tail(args: argparse.Namespace) -> int:
             seen_set.add(trace_id)
             if len(seen) > 5000:
                 seen_set.discard(seen.pop(0))
-            _out(json.dumps(trace, ensure_ascii=False) if args.json else _trace_line(trace))
+            if not _out(json.dumps(trace, ensure_ascii=False) if args.json else _trace_line(trace)):
+                raise BrokenPipeError
             newest = trace.get("started_at") or newest
         return newest
 
@@ -357,7 +367,8 @@ def cmd_results(args: argparse.Namespace) -> int:
         failed = [s for s in row.get("scores") or [] if s.get("passed") is False]
         detail = "; ".join("%s: %s" % (s.get("metric"), _short(s.get("reason") or "failed", 70)) for s in failed)
         if not detail and row.get("verdict") == "error":
-            detail = _short((row.get("error") or {}).get("message") or "error", 70)
+            error = row.get("error")
+            detail = _short((error.get("message") if isinstance(error, dict) else error) or "error", 70)
         table.append((row.get("case_key") or row.get("case_id"), row.get("verdict"), detail))
     _table(table, ("case", "verdict", "failed metrics"))
     return EXIT_OK
@@ -510,8 +521,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except KeyboardInterrupt:
         _err("Interrupted")
         return 130
-    except BrokenPipeError:
+    except BrokenPipeError:  # traces tail, when nobody reads it any more
         return EXIT_OK
+    except OSError as exc:
+        _err("caudals: %s" % exc)
+        return EXIT_API
 
 
 def run() -> None:

@@ -1,7 +1,9 @@
 import { currentParent, getStore, runInContext, SpanRecord, type SpanKind } from "../context.js";
 import { safeLog } from "../logger.js";
 import { endSpanRecord, startSpanRecord } from "../tracing.js";
-import { num, usageOf } from "./llm.js";
+import { aiSdkUsage, num, usageOf } from "../usage.js";
+
+export { aiSdkUsage };
 
 type AnyRecord = Record<string, unknown>;
 
@@ -35,25 +37,6 @@ function contentOutput(content: unknown, text?: unknown): unknown {
   return message;
 }
 
-/**
- * AI SDK 6 and 7 report `{ inputTokens, inputTokenDetails, outputTokens, outputTokenDetails }`,
- * AI SDK 5 `{ inputTokens, outputTokens, cachedInputTokens, reasoningTokens }`, AI SDK 4
- * `{ promptTokens, completionTokens }`, and providers `{ inputTokens: { total, cacheRead }, ... }`.
- */
-export function aiSdkUsage(usage: unknown) {
-  if (!isRecord(usage)) return undefined;
-  const inputDetails = isRecord(usage.inputTokenDetails) ? usage.inputTokenDetails : {};
-  const outputDetails = isRecord(usage.outputTokenDetails) ? usage.outputTokenDetails : {};
-  const input = isRecord(usage.inputTokens) ? usage.inputTokens : {};
-  const output = isRecord(usage.outputTokens) ? usage.outputTokens : {};
-  return usageOf({
-    input_tokens: num(usage.inputTokens) ?? num(input.total) ?? num(usage.promptTokens),
-    output_tokens: num(usage.outputTokens) ?? num(output.total) ?? num(usage.completionTokens),
-    cached_input_tokens: num(inputDetails.cacheReadTokens) ?? num(input.cacheRead) ?? num(usage.cachedInputTokens),
-    reasoning_tokens: num(outputDetails.reasoningTokens) ?? num(output.reasoning) ?? num(usage.reasoningTokens),
-  });
-}
-
 function eventInput(event: AnyRecord): unknown {
   if (Array.isArray(event.messages)) {
     const messages = [...event.messages];
@@ -74,6 +57,8 @@ interface CallState {
   llm?: SpanRecord;
 }
 
+const MAX_OPEN_CALLS = 10_000;
+
 /**
  * A telemetry integration for the AI SDK 7 (`ai`). `init()` registers it
  * globally when `ai` 7 or later is installed; you can also pass it per call:
@@ -89,6 +74,17 @@ export class CaudalsTelemetryIntegration {
   private readonly tools = new Map<string, SpanRecord>();
   private readonly embeds = new Map<string, SpanRecord>();
 
+  /** A call that is cut may never say that it ended, so the oldest one makes room. */
+  private keep(callId: string, state: CallState): void {
+    if (this.calls.size >= MAX_OPEN_CALLS) {
+      const [oldest, left] = this.calls.entries().next().value as [string, CallState];
+      this.calls.delete(oldest);
+      if (left.llm && left.llm !== left.span) endSpanRecord(left.llm);
+      endSpanRecord(left.span);
+    }
+    this.calls.set(callId, state);
+  }
+
   onStart = (event: AnyRecord): void => {
     this.guard(() => {
       const callId = String(event.callId ?? "");
@@ -101,7 +97,7 @@ export class CaudalsTelemetryIntegration {
         integration: "vercel-ai",
         attributes: isRecord(event.metadata) ? { ...event.metadata } : undefined,
       });
-      this.calls.set(callId, { span });
+      this.keep(callId, { span });
     });
   };
 
@@ -120,7 +116,7 @@ export class CaudalsTelemetryIntegration {
       });
       if (!llm.model?.provider) delete llm.model?.provider;
       if (state) state.llm = llm;
-      else this.calls.set(String(event.callId ?? llm.id), { span: llm, llm });
+      else this.keep(String(event.callId ?? llm.id), { span: llm, llm });
     });
   };
 

@@ -15,6 +15,7 @@ import {
   CaudalsCallbackHandler,
   CaudalsTracingProcessor,
   caudalsTelemetry,
+  evaluate,
   init,
   instrumentAnthropic,
   instrumentOpenAI,
@@ -279,6 +280,121 @@ describe.skipIf(!available)("with the real libraries", () => {
     expect(byName.lookup_slots).toMatchObject({ kind: "tool", tool: { name: "lookup_slots", call_id: "t1", arguments: { day: "monday" }, result: ["monday 09:00"] } });
     expect(byName["calendar query"].parent_id).toBe(byName.lookup_slots.id);
     expect(names(spans)).toEqual(["calendar query", "chat gpt-5-mini", "chat gpt-5-mini", "lookup_slots", "patient-answer"]);
+  });
+
+  describe("AI SDK 7: what streamText returns, traced", () => {
+    const usage = { inputTokens: { total: 30, noCache: 30, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 6, text: 6, reasoning: 0 } };
+    const finish = (reason = "stop") => ({ type: "finish", finishReason: { unified: reason, raw: reason }, usage });
+    const say = (...deltas: string[]) => [{ type: "stream-start", warnings: [] }, { type: "text-start", id: "1" }, ...deltas.map((delta) => ({ type: "text-delta", id: "1", delta })), { type: "text-end", id: "1" }, finish()];
+
+    async function streaming(steps: unknown[][]) {
+      const ai = await load("ai");
+      const { MockLanguageModelV4 } = await load("ai", "./test");
+      let call = 0;
+      const model = new MockLanguageModelV4({ modelId: "gpt-5-mini", doStream: async () => ({ stream: ai.simulateReadableStream({ chunks: steps[call++], initialDelayInMs: null, chunkDelayInMs: null }) }) });
+      return { ai, model, options: { model, prompt: "Do you open on Mondays?", onError: () => undefined, telemetry: { isEnabled: false } } };
+    }
+
+    async function read(stream: AsyncIterable<unknown>): Promise<unknown[]> {
+      const out: unknown[] = [];
+      for await (const chunk of stream) out.push(chunk);
+      return out;
+    }
+
+    const readers: Record<string, (result: Loose) => Promise<unknown>> = {
+      textStream: async (r) => expect((await read(r.textStream)).join("")).toBe("Yes, from 09:00."),
+      stream: async (r) => expect((await read(r.stream)).length).toBeGreaterThan(4),
+      text: async (r) => expect(await r.text).toBe("Yes, from 09:00."),
+      toUIMessageStreamResponse: async (r) => expect(await r.toUIMessageStreamResponse().text()).toContain("text-delta"),
+      toTextStreamResponse: async (r) => expect(await r.toTextStreamResponse().text()).toBe("Yes, from 09:00."),
+      "the text and the stream": async (r) => {
+        const [text, chunks] = await Promise.all([r.text, read(r.textStream)]);
+        expect(chunks.join("")).toBe(text);
+      },
+    };
+    for (const [name, consume] of Object.entries(readers)) {
+      it(`records the text once the application reads ${name}`, async () => {
+        h.setup();
+        const { ai, options } = await streaming([say("Yes, ", "from 09:00.")]);
+        let made: unknown;
+        const result = trace("answer", () => (made = ai.streamText(options)))() as Loose;
+        expect(result).toBe(made);
+        await flush();
+        expect(h.sent("trace")).toHaveLength(0);
+        await consume(result);
+        await flush();
+        expect(h.sent("trace")).toMatchObject([{ name: "answer", status: "ok", output: "Yes, from 09:00." }]);
+      });
+    }
+
+    it("records the response of a route handler, and an object", async () => {
+      h.setup();
+      const route = await streaming([say("Yes, ", "from 09:00.")]);
+      const response = await trace("route", async () => route.ai.streamText(route.options).toUIMessageStreamResponse())();
+      expect(response).toBeInstanceOf(Response);
+      await response.text();
+      const shape = await streaming([say('{"open":', "true}")]);
+      const schema = shape.ai.jsonSchema({ type: "object", properties: { open: { type: "boolean" } } });
+      const object = trace("object", () => shape.ai.streamObject({ ...shape.options, schema }))() as Loose;
+      await read(object.partialObjectStream);
+      await flush();
+      expect(h.sent("trace").map((t) => t.output)).toEqual(["Yes, from 09:00.", { open: true }]);
+    });
+
+    it("records the tool calls when the answer has no text, and the answer of the last step when it has", async () => {
+      h.setup();
+      const call = [{ type: "stream-start", warnings: [] }, { type: "tool-call", toolCallId: "t1", toolName: "lookup_slots", input: '{"day":"monday"}' }, finish("tool-calls")];
+      const tool = (ai: Loose, execute?: () => unknown) => ({ lookup_slots: ai.tool({ inputSchema: ai.jsonSchema({ type: "object", properties: { day: { type: "string" } } }), ...(execute ? { execute } : {}) }) });
+      const one = await streaming([call]);
+      await read((trace("asks", () => one.ai.streamText({ ...one.options, tools: tool(one.ai) }))() as Loose).textStream);
+      const two = await streaming([call, say("Monday at 09:00.")]);
+      await read((trace("answers", () => two.ai.streamText({ ...two.options, tools: tool(two.ai, () => ["09:00"]), stopWhen: two.ai.stepCountIs(3) }))() as Loose).textStream);
+      await flush();
+      expect(h.sent("trace").map((t) => t.output)).toEqual([
+        { role: "assistant", content: null, tool_calls: [{ id: "t1", name: "lookup_slots", arguments: { day: "monday" } }] },
+        "Monday at 09:00.",
+      ]);
+    });
+
+    it("marks a failed answer, and leaves no unhandled rejection when it fails or nobody reads it", async () => {
+      const unhandled: unknown[] = [];
+      const note = (err: unknown) => void unhandled.push(err);
+      process.on("unhandledRejection", note);
+      try {
+        h.setup();
+        const failing = await streaming([[{ type: "stream-start", warnings: [] }, { type: "text-start", id: "1" }, { type: "text-delta", id: "1", delta: "Yes" }, { type: "error", error: new RangeError("model overloaded") }]]);
+        await read((trace("fails", () => failing.ai.streamText(failing.options))() as Loose).textStream).catch(() => undefined);
+        const unread = await streaming([say("Yes")]);
+        trace("unread", () => unread.ai.streamText(unread.options))();
+        const broken = await streaming([[{ type: "error", error: new RangeError("model overloaded") }]]);
+        trace("broken and unread", () => broken.ai.streamText(broken.options))();
+        await new Promise((r) => setTimeout(r, 30));
+        await flush();
+        expect(h.sent("trace")).toMatchObject([{ name: "fails", status: "error", output: "Yes", error: { type: "RangeError", message: "model overloaded" } }]);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.removeListener("unhandledRejection", note);
+      }
+    });
+
+    it("is the answer of evaluate, with its tools", async () => {
+      h.setup();
+      const report = await evaluate({
+        agent: async () => {
+          const call = [{ type: "stream-start", warnings: [] }, { type: "tool-call", toolCallId: "t1", toolName: "lookup_slots", input: '{"day":"monday"}' }, finish("tool-calls")];
+          const { ai, options } = await streaming([call, say("Monday at 09:00.")]);
+          const tools = { lookup_slots: ai.tool({ inputSchema: ai.jsonSchema({ type: "object", properties: { day: { type: "string" } } }), execute: () => ["09:00"] }) };
+          return ai.streamText({ ...options, tools, stopWhen: ai.stepCountIs(3) });
+        },
+        dataset: "4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b8c",
+        pollIntervalMs: 1,
+      });
+      const { results } = h.api.requestsTo(`/v1/evaluations/${report.id}/results`, "POST")[0].body as { results: Event[] };
+      for (const r of results) {
+        expect(r.output).toEqual({ text: "Monday at 09:00.", tool_calls: [{ name: "lookup_slots", arguments: { day: "monday" }, result: ["09:00"] }] });
+        expect(r.usage).toMatchObject({ input_tokens: 60, output_tokens: 12 });
+      }
+    });
   });
 
   it("init() finds the installed libraries and patches both their CommonJS and ES module copies", async () => {

@@ -4,7 +4,7 @@ import { extname } from "node:path";
 import type { CaudalsClient } from "../client.js";
 import { CaudalsAPIError } from "../errors.js";
 import { bool, list, str, UsageError, type FlagSpec, type Parsed } from "./args.js";
-import { json, percent, short, table } from "./format.js";
+import { day, json, percent, short, table } from "./format.js";
 
 type Thing = Record<string, any>;
 type Cell = string | number | null | undefined;
@@ -37,7 +37,6 @@ interface Listing {
   row(thing: Thing): Cell[];
 }
 
-const day = (value: unknown): string => (typeof value === "string" ? value.slice(0, 10) : "");
 const agentOf = (thing: Thing): string => thing.agent?.slug ?? "";
 const segment = encodeURIComponent;
 

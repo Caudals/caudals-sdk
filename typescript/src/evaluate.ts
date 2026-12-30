@@ -1,3 +1,4 @@
+import { AnswerError, readAnswer, type Answer } from "./answer.js";
 import {
   CaudalsClient,
   type Evaluation,
@@ -7,21 +8,33 @@ import {
   type Scenario,
   type Score,
   type TestCase,
+  type ToolCall,
 } from "./client.js";
 import { runInContext, type Usage } from "./context.js";
 import { CaudalsError, ThresholdError } from "./errors.js";
 import type { RetryOptions, Transport } from "./http.js";
 import { uuid4 } from "./ids.js";
 import { safeLog } from "./logger.js";
-import { errorToJson, safeStringify, toJsonValue } from "./serialize.js";
+import { contentText, errorToJson, safeStringify, toJsonValue } from "./serialize.js";
 import { canSend, flush, getConfig } from "./state.js";
-import { endTraceRecord, startTraceRecord } from "./tracing.js";
+import { addUsage, endTraceRecord, startTraceRecord } from "./tracing.js";
 
-/** What the agent function returns, normalized for upload. */
-export interface AgentOutput {
+/** An answer with more than its text. The metrics about tools and searches need `toolCalls` and `context`. */
+export interface AgentAnswer {
   text?: string;
   messages?: Message[];
+  /** Every tool called for this answer. An empty list says that none was. */
+  toolCalls?: ToolCall[];
+  /** The text of each passage the agent found. */
+  context?: string[];
+  /** Wins over what the trace saw. */
+  usage?: Usage;
+  /** Wins over the time the function took. */
+  latencyMs?: number;
 }
+
+/** What a code metric receives: the answer, normalized. */
+export type AgentOutput = Pick<AgentAnswer, "text" | "messages" | "toolCalls" | "context">;
 
 export type CaseInput = TestCase["input"];
 
@@ -60,7 +73,7 @@ export interface SimulateUserContext {
 export type SimulateUserFunction = (context: SimulateUserContext) => string | null | undefined | Promise<string | null | undefined>;
 
 export interface EvaluateOptions {
-  /** Your agent: gets the case input (`{ messages, text }`) and the case, returns its answer. */
+  /** Your agent: gets the case input (`{ messages, text }`) and the case, returns its answer: a text, an `AgentAnswer` or what a library returned. */
   agent: AgentFunction;
   /** A dataset id, or a dataset name of the agent. */
   dataset: string;
@@ -166,9 +179,43 @@ export async function evaluate(options: EvaluateOptions): Promise<EvaluationRepo
     name: options.name,
     mode: "local",
   });
-  const cases = (Array.isArray(created.cases) ? created.cases : await client.listCases(dataset.id, options.version ?? "latest")).map(wholeInput);
-
   const skipped: SkippedCase[] = [];
+  let uploads: ResultUpload[];
+  try {
+    uploads = await runCases(client, created, { slug: agentSlug, dataset: dataset.id }, options, codeMetrics, skipped);
+  } catch (err) {
+    // Nobody is going to send the rest.
+    await client.cancelEvaluation(created.id).catch(() => undefined);
+    throw err;
+  }
+
+  const evaluation = await waitForEvaluation(client, created.id, options.timeoutMs ?? 30 * 60_000, options.pollIntervalMs ?? 2000);
+  const serverResults = evaluation.status === "completed" ? await client.listResults(created.id) : [];
+  const uploadedByCase = new Map(uploads.map((u) => [u.case_id, u]));
+  const results: CaseResult[] = serverResults.map((r: EvaluationResult) => ({
+    caseId: r.case_id,
+    caseKey: (r.case_key as string | null | undefined) ?? null,
+    verdict: r.verdict,
+    scores: Array.isArray(r.scores) ? r.scores : [],
+    output: r.output ?? uploadedByCase.get(r.case_id)?.output ?? null,
+    latencyMs: r.latency_ms ?? uploadedByCase.get(r.case_id)?.latency_ms ?? null,
+    traceId: r.trace_id ?? uploadedByCase.get(r.case_id)?.trace_id ?? null,
+    error: uploadedByCase.get(r.case_id)?.error ?? null,
+  }));
+  return buildReport(evaluation, results, skipped, options.minPassRate);
+}
+
+/** Runs the agent on every case it can, and sends the results. Those it skips go to `skipped`. */
+async function runCases(
+  client: CaudalsClient,
+  created: Evaluation,
+  agent: { slug: string; dataset: string },
+  options: EvaluateOptions,
+  codeMetrics: Array<{ name: string; fn: MetricFunction }>,
+  skipped: SkippedCase[],
+): Promise<ResultUpload[]> {
+  const cases = (Array.isArray(created.cases) ? created.cases : await client.listCases(agent.dataset, options.version ?? "latest")).map(wholeInput);
+
   const runnable: TestCase[] = [];
   for (const c of cases) {
     if (c.scenario && !options.simulateUser) {
@@ -186,29 +233,33 @@ export async function evaluate(options: EvaluateOptions): Promise<EvaluationRepo
     );
   }
 
-  const uploads = await mapConcurrent(runnable, options.concurrency ?? 4, (c) => runCase(c, created.id, agentSlug, options, codeMetrics));
+  const results = await mapConcurrent(runnable, options.concurrency ?? 4, (c) => runCase(c, created.id, agent.slug, options, codeMetrics));
 
-  for (let i = 0; i < uploads.length; i += 100) {
-    await client.postResults(created.id, uploads.slice(i, i + 100), uuid4());
-  }
+  for (const batch of batches(results)) await client.postResults(created.id, batch, uuid4());
   // The traces of the cases go out before the evaluation is scored.
   await flush();
   await client.completeEvaluation(created.id);
+  return results;
+}
 
-  const evaluation = await waitForEvaluation(client, created.id, options.timeoutMs ?? 30 * 60_000, options.pollIntervalMs ?? 2000);
-  const serverResults = evaluation.status === "completed" ? await client.listResults(created.id) : [];
-  const uploadedByCase = new Map(uploads.map((u) => [u.case_id, u]));
-  const results: CaseResult[] = serverResults.map((r: EvaluationResult) => ({
-    caseId: r.case_id,
-    caseKey: (r.case_key as string | null | undefined) ?? null,
-    verdict: r.verdict,
-    scores: Array.isArray(r.scores) ? r.scores : [],
-    output: r.output ?? uploadedByCase.get(r.case_id)?.output ?? null,
-    latencyMs: r.latency_ms ?? uploadedByCase.get(r.case_id)?.latency_ms ?? null,
-    traceId: r.trace_id ?? uploadedByCase.get(r.case_id)?.trace_id ?? null,
-    error: uploadedByCase.get(r.case_id)?.error ?? null,
-  }));
-  return buildReport(evaluation, results, skipped, options.minPassRate);
+const RESULTS_PER_CALL = 100;
+/** A result with long passages is not small, and the API refuses a call that is too large. */
+const BYTES_PER_CALL = 4_500_000;
+
+function* batches(results: ResultUpload[]): Generator<ResultUpload[]> {
+  let batch: ResultUpload[] = [];
+  let bytes = 0;
+  for (const result of results) {
+    const size = Buffer.byteLength(JSON.stringify(result), "utf8");
+    if (batch.length >= RESULTS_PER_CALL || (batch.length > 0 && bytes + size > BYTES_PER_CALL)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(result);
+    bytes += size;
+  }
+  if (batch.length > 0) yield batch;
 }
 
 function buildReport(evaluation: Evaluation, results: CaseResult[], skipped: SkippedCase[], minPassRate?: number): EvaluationReport {
@@ -299,34 +350,41 @@ async function runCase(
     sampled: true,
   });
   const started = Date.now();
-  let output: AgentOutput | null = null;
+  let answer: Answer | null = null;
   let error: { type: string; message: string } | null = null;
   try {
-    output = await runInContext({ trace, span: undefined, session: undefined }, () =>
-      testCase.scenario ? runScenario(testCase, options) : runSingle(testCase, options.agent),
-    );
-    endTraceRecord(trace, { output });
+    answer = await runInContext({ trace, span: undefined, session: undefined }, () => (testCase.scenario ? runScenario(testCase, options) : ask(testCase, options.agent)));
+    endTraceRecord(trace, { output: answer.output });
   } catch (err) {
     error = errorToJson(err);
     endTraceRecord(trace, { error: err });
   }
-  const latency = Date.now() - started;
+  const latency = answer?.latencyMs ?? Date.now() - started;
   const scores: Score[] = [];
-  if (output && !error) {
+  if (answer) {
     for (const m of codeMetrics) {
-      const score = await runMetric(m.name, m.fn, output, testCase);
+      const score = await runMetric(m.name, m.fn, answer.output, testCase);
       if (score) scores.push(score);
     }
   }
-  const usage = usageForUpload(trace.usageTotals);
+  const seen = usageForUpload(trace.usageTotals);
   return {
     case_id: testCase.id,
-    output,
+    output: answer ? outputForUpload(answer.output) : null,
     trace_id: canSend() ? trace.id : null,
     latency_ms: latency,
-    usage,
+    usage: answer?.usage ? { ...seen, ...usageForUpload(answer.usage) } : (seen ?? (answer?.reportedUsage ? usageForUpload(answer.reportedUsage) : null)),
     error,
     scores,
+  };
+}
+
+function outputForUpload({ text, messages, toolCalls, context }: AgentOutput): ResultUpload["output"] {
+  return {
+    ...(text !== undefined ? { text } : {}),
+    ...(messages ? { messages } : {}),
+    ...(toolCalls ? { tool_calls: toolCalls } : {}),
+    ...(context ? { context } : {}),
   };
 }
 
@@ -336,17 +394,25 @@ function usageForUpload(usage: Usage): Record<string, number> | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-async function runSingle(testCase: TestCase, agent: AgentFunction): Promise<AgentOutput> {
-  const value = await agent(cloneInput(testCase.input), testCase);
-  return normalizeOutput(value);
+/** One answer of the agent. An answer that cannot be read is an error of its question, as one that throws. */
+async function ask(testCase: TestCase, agent: AgentFunction, messages?: Message[]): Promise<Answer> {
+  const input = cloneInput(testCase.input);
+  const raw = await agent(messages ? { ...input, messages } : input, testCase);
+  try {
+    return await readAnswer(raw);
+  } catch (err) {
+    if (err instanceof AnswerError) err.message = `The answer to ${testCase.key ?? testCase.id} cannot be scored: ${err.message}`;
+    throw err;
+  }
 }
 
-async function runScenario(testCase: TestCase, options: EvaluateOptions): Promise<AgentOutput> {
+async function runScenario(testCase: TestCase, options: EvaluateOptions): Promise<Answer> {
   const scenario = testCase.scenario as Scenario;
   const simulate = options.simulateUser as SimulateUserFunction;
   const maxTurns = typeof scenario.max_turns === "number" && scenario.max_turns > 0 ? scenario.max_turns : 8;
   const messages: Message[] = Array.isArray(testCase.input?.messages) ? [...testCase.input.messages] : [];
   let lastText = "";
+  const answers: Answer[] = [];
   for (let turn = 1; turn <= maxTurns; turn++) {
     // The question may bring the first message, which the agent answers before anybody writes another.
     if (messages.at(-1)?.role !== "user") {
@@ -354,11 +420,27 @@ async function runScenario(testCase: TestCase, options: EvaluateOptions): Promis
       if (next === null || next === undefined) break;
       messages.push({ role: "user", content: String(next) });
     }
-    const answer = normalizeOutput(await options.agent({ ...cloneInput(testCase.input), messages: [...messages] }, testCase));
-    lastText = answer.text ?? lastMessageText(answer.messages) ?? "";
+    const answer = await ask(testCase, options.agent, [...messages]);
+    answers.push(answer);
+    lastText = answer.output.text ?? lastMessageText(answer.output.messages) ?? "";
     messages.push({ role: "assistant", content: lastText });
   }
-  return { text: lastText, messages };
+  const output: AgentOutput = { text: lastText, messages };
+  if (answers.some((a) => a.output.toolCalls)) output.toolCalls = answers.flatMap((a) => a.output.toolCalls ?? []);
+  if (answers.some((a) => a.output.context)) output.context = answers.flatMap((a) => a.output.context ?? []);
+  const latencies = answers.map((a) => a.latencyMs);
+  return {
+    output,
+    usage: sumUsage(answers.map((a) => a.usage)),
+    reportedUsage: sumUsage(answers.map((a) => a.reportedUsage)),
+    latencyMs: latencies.length > 0 && latencies.every((l) => l !== undefined) ? (latencies as number[]).reduce((sum, l) => sum + l, 0) : undefined,
+  };
+}
+
+function sumUsage(all: Array<Usage | undefined>): Usage | undefined {
+  const total: Usage = {};
+  for (const usage of all) if (usage) addUsage(total, usage);
+  return Object.keys(total).length > 0 ? total : undefined;
 }
 
 function cloneInput(input: CaseInput): CaseInput {
@@ -431,18 +513,6 @@ function metricName(fn: MetricFunction, index: number): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-/** Text out of message content: a string, or a list of parts with `text`. */
-export function contentText(content: unknown): string | undefined {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    const parts = content
-      .map((p) => (typeof p === "string" ? p : isRecord(p) && typeof p.text === "string" ? p.text : undefined))
-      .filter((p): p is string => p !== undefined);
-    return parts.length > 0 ? parts.join("") : undefined;
-  }
-  return undefined;
 }
 
 const LANGCHAIN_ROLES: Record<string, string> = { human: "user", ai: "assistant", system: "system", tool: "tool", function: "function", generic: "user" };
