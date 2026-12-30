@@ -11,6 +11,8 @@ follows [Semantic Versioning](https://semver.org/).
   with a `question` or `messages` parameter empty.
 - With `simulate_user`, your agent answers the first message that the question
   brings before the simulated user writes another.
+- `caudals datasets push` says when nothing changed and there is no new
+  version.
 
 ## 0.3.0 (2026-12-27)
 

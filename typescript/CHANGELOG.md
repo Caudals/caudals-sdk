@@ -16,6 +16,8 @@ follows [Semantic Versioning](https://semver.org/).
 - With `simulateUser`, your agent answers the first message that the question
   brings before the simulated user writes another.
 - "Could not reach" says why when a name has several addresses.
+- `caudals datasets push` says when nothing changed and there is no new
+  version.
 
 ## 0.3.0 (2026-12-27)
 

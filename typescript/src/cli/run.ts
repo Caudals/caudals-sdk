@@ -296,6 +296,10 @@ async function datasetsPush(argv: string[], io: CliIO): Promise<number> {
   }
   const published = await client.publishDatasetVersion(datasetId, { cases, message });
   const version = published.version ?? published.number ?? published.latest_version;
+  if (published.unchanged) {
+    ctx.out(`Nothing changed: ${datasetName} is still version ${String(version)}.\n`);
+    return EXIT_OK;
+  }
   ctx.out(`Published ${datasetName}${version !== undefined ? ` version ${String(version)}` : ""} with ${cases.length} cases.\n`);
   return EXIT_OK;
 }
