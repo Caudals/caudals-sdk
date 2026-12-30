@@ -10,6 +10,12 @@ follows [Semantic Versioning](https://semver.org/).
   now patches those copies of the libraries at once, as it did with CommonJS,
   in Node 20.19, 22.12 and later. An older Node still needs `await ready()`
   before the first call.
+- `evaluate` gives your agent every question both as `messages` and as `text`,
+  however the dataset holds it. A question written as a text came without
+  `messages`, so an agent that read them failed on it.
+- With `simulateUser`, your agent answers the first message that the question
+  brings before the simulated user writes another.
+- "Could not reach" says why when a name has several addresses.
 
 ## 0.3.0 (2026-12-27)
 

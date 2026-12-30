@@ -4,6 +4,14 @@ All notable changes to the `caudals` Python package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.1 (2026-12-30)
+
+- `evaluate` gives your agent every question both as `messages` and as `text`,
+  however the dataset holds it. A question written as a text reached a function
+  with a `question` or `messages` parameter empty.
+- With `simulate_user`, your agent answers the first message that the question
+  brings before the simulated user writes another.
+
 ## 0.3.0 (2026-12-27)
 
 - `@caudals.playground` offers a function to the playground of Caudals, and

@@ -68,7 +68,10 @@ export const nodeTransport: Transport = (request) =>
       },
     );
     req.on("timeout", () => req.destroy(new NetworkError(`request timed out after ${request.timeoutMs ?? 10_000} ms`)));
-    req.on("error", (err) => reject(err instanceof NetworkError ? err : new NetworkError(err.message, err)));
+    req.on("error", (err: NodeJS.ErrnoException & { errors?: Error[] }) =>
+      // A name with several addresses fails with one error per address, and none of its own.
+      reject(err instanceof NetworkError ? err : new NetworkError(err.message || err.errors?.[0]?.message || err.code || "no answer", err)),
+    );
     if (body) req.write(body);
     req.end();
   });

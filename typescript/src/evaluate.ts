@@ -60,7 +60,7 @@ export interface SimulateUserContext {
 export type SimulateUserFunction = (context: SimulateUserContext) => string | null | undefined | Promise<string | null | undefined>;
 
 export interface EvaluateOptions {
-  /** Your agent: gets the case input (`{ messages }`) and the case, returns its answer. */
+  /** Your agent: gets the case input (`{ messages, text }`) and the case, returns its answer. */
   agent: AgentFunction;
   /** A dataset id, or a dataset name of the agent. */
   dataset: string;
@@ -166,7 +166,7 @@ export async function evaluate(options: EvaluateOptions): Promise<EvaluationRepo
     name: options.name,
     mode: "local",
   });
-  const cases = Array.isArray(created.cases) ? created.cases : await client.listCases(dataset.id, options.version ?? "latest");
+  const cases = (Array.isArray(created.cases) ? created.cases : await client.listCases(dataset.id, options.version ?? "latest")).map(wholeInput);
 
   const skipped: SkippedCase[] = [];
   const runnable: TestCase[] = [];
@@ -275,6 +275,14 @@ async function mapConcurrent<T, R>(items: T[], concurrency: number, fn: (item: T
   return out;
 }
 
+/** The case with its input written both ways: a question comes as `text` or as `messages`, and the agent reads whichever it wants. */
+function wholeInput(testCase: TestCase): TestCase {
+  const given = testCase.input ?? {};
+  const messages = given.messages?.length ? given.messages : given.text ? [{ role: "user" as const, content: given.text }] : undefined;
+  const text = given.text || contentText(messages?.filter((m) => m.role === "user").at(-1)?.content);
+  return { ...testCase, input: { ...given, ...(messages ? { messages } : {}), ...(text ? { text } : {}) } };
+}
+
 async function runCase(
   testCase: TestCase,
   evaluationId: string,
@@ -284,7 +292,7 @@ async function runCase(
 ): Promise<ResultUpload> {
   const trace = startTraceRecord({
     name: `evaluation case ${testCase.key ?? testCase.id}`,
-    input: testCase.input,
+    input: testCase.input?.messages ? { ...testCase.input, text: undefined } : testCase.input,
     agent: agentSlug,
     environment: "development",
     metadata: { caudals_evaluation_id: evaluationId, caudals_case_id: testCase.id },
@@ -340,9 +348,12 @@ async function runScenario(testCase: TestCase, options: EvaluateOptions): Promis
   const messages: Message[] = Array.isArray(testCase.input?.messages) ? [...testCase.input.messages] : [];
   let lastText = "";
   for (let turn = 1; turn <= maxTurns; turn++) {
-    const next = await simulate({ messages: [...messages], scenario, turn, maxTurns, testCase });
-    if (next === null || next === undefined) break;
-    messages.push({ role: "user", content: String(next) });
+    // The question may bring the first message, which the agent answers before anybody writes another.
+    if (messages.at(-1)?.role !== "user") {
+      const next = await simulate({ messages: [...messages], scenario, turn, maxTurns, testCase });
+      if (next === null || next === undefined) break;
+      messages.push({ role: "user", content: String(next) });
+    }
     const answer = normalizeOutput(await options.agent({ ...cloneInput(testCase.input), messages: [...messages] }, testCase));
     lastText = answer.text ?? lastMessageText(answer.messages) ?? "";
     messages.push({ role: "assistant", content: lastText });

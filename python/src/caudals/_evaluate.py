@@ -288,6 +288,18 @@ def last_user_text(messages: Sequence[Any]) -> str:
     return ""
 
 
+def whole_input(case: Dict[str, Any]) -> Dict[str, Any]:
+    """The case with its input written both ways. A question comes as ``text`` or
+    as ``messages``, and the agent reads whichever it wants."""
+    given = case.get("input") or {}
+    messages, text = given.get("messages"), given.get("text")
+    if not messages and isinstance(text, str) and text:
+        messages = [{"role": "user", "content": text}]
+    elif messages and not text:
+        text = last_user_text(messages)
+    return dict(case, input={**given, **({"messages": messages} if messages else {}), **({"text": text} if text else {})})
+
+
 def _text_of(value: Any) -> Optional[str]:
     """Read the answer text from common framework results."""
     if value is None:
@@ -445,7 +457,7 @@ class _Runner:
                 "caudals_case_key": case.get("key"),
             },
             tags=["evaluation"],
-            input=case.get("input"),
+            input={k: v for k, v in (case.get("input") or {}).items() if k != "text" or not case["input"].get("messages")},
             sampled=True,
         )
 
@@ -508,10 +520,12 @@ class _Runner:
         max_turns = int(scenario.get("max_turns") or 8)
         messages: List[Dict[str, Any]] = [message_dict(m) for m in ((case.get("input") or {}).get("messages") or [])]
         for _ in range(max_turns):
-            turn = await _maybe_await(self.simulate_user(scenario, list(messages)))
-            if turn is None:
-                break
-            messages.append(turn if isinstance(turn, dict) else {"role": "user", "content": str(turn)})
+            # The question may bring the first message, which the agent answers before anybody writes another.
+            if not messages or messages[-1].get("role") != "user":
+                turn = await _maybe_await(self.simulate_user(scenario, list(messages)))
+                if turn is None:
+                    break
+                messages.append(turn if isinstance(turn, dict) else {"role": "user", "content": str(turn)})
             reply = await self._call_agent(trace, _agent_args(self.style, self.wants_case, case, messages))
             reply_output = normalize_output(reply)
             if "messages" in reply_output and reply_output["messages"]:
@@ -614,6 +628,7 @@ async def aevaluate(
         cases = evaluation.get("cases")
         if cases is None:
             cases = await asyncio.to_thread(api.list_cases, dataset_id, version or "latest")
+        cases = [whole_input(c) for c in cases]
         runnable = [c for c in cases if not c.get("scenario") or simulate_user is not None]
         skipped = [str(c.get("key") or c.get("id")) for c in cases if c.get("scenario") and simulate_user is None]
         _say(verbose, "Evaluation %s: running %d cases with concurrency %d" % (evaluation_id, len(runnable), concurrency))
@@ -720,7 +735,7 @@ def evaluate(
     ``version`` (default latest) against the function ``agent``, and wait for
     Caudals to score it.
 
-    ``agent`` receives the case's input ``{"messages": [...]}``; if its first
+    ``agent`` receives the case's input ``{"messages": [...], "text": "..."}``; if its first
     parameter is named ``messages`` it gets the list, if ``question``,
     ``text``, ``prompt``, ``message`` or ``query`` the last user message, if
     ``case`` the whole case. It may be sync or async and may return a string,

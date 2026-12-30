@@ -168,6 +168,33 @@ describe("evaluate", () => {
     expect(report.results.find((r) => r.caseKey === "C-101")?.verdict).toBe("fail");
   });
 
+  it("gives the agent a question written as text both ways, and answers the first message before the simulated user", async () => {
+    h.setup();
+    const cases = [{ key: "T-1", input: { text: "Do you open on Sundays?" } }, { key: "T-2", input: { text: "Hello" }, scenario: { goal: "Book", max_turns: 2 } }];
+    const created = await fetch(`${h.api.url}/v1/datasets`, {
+      method: "POST",
+      headers: { Authorization: "Bearer caudals_sk_test_x", "Content-Type": "application/json" },
+      body: JSON.stringify({ agent: "patient-agent", name: "Texts", cases }),
+    }).then((r) => r.json() as Promise<{ id: string }>);
+    const heard: unknown[] = [];
+    await evaluate({
+      agent: (input, testCase) => {
+        heard.push([testCase.key, input.text, ...input.messages!.map((m) => m.content)]);
+        return "ok";
+      },
+      dataset: created.id,
+      metrics: [() => true],
+      simulateUser: () => "For Monday",
+      concurrency: 1,
+      pollIntervalMs: 1,
+    });
+    expect(heard).toEqual([
+      ["T-1", "Do you open on Sundays?", "Do you open on Sundays?"],
+      ["T-2", "Hello", "Hello"],
+      ["T-2", "Hello", "Hello", "ok", "For Monday"],
+    ]);
+  });
+
   it("uploads results in batches of 100 and reads paginated cases", async () => {
     h.setup();
     const cases = Array.from({ length: 150 }, (_, i) => ({ key: `C-${1000 + i}`, input: { messages: [{ role: "user", content: `question ${i}` }] } }));
