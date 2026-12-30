@@ -1,5 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   CaudalsCallbackHandler,
@@ -17,6 +21,7 @@ import {
   type ReadableSpanLike,
 } from "../src/index.js";
 import { normalizeSpanId, normalizeTraceId } from "../src/ids.js";
+import { loadEsmNow } from "../src/integrations/index.js";
 import type { CaudalsOtelSpan } from "../src/integrations/vercel-ai.js";
 import { flush } from "../src/state.js";
 import { CHAT_COMPLETION, fakeOpenAIModule } from "./fakes.js";
@@ -501,6 +506,34 @@ describe("init", () => {
     await flush();
     expect(h.sent("span")).toHaveLength(1);
     expect(() => init({ sampleRate: Number.NaN, mask: 3 as never, logger: captureLogger(logs) })).not.toThrow();
+  });
+
+  it("records the first call after init() in an app with ES modules, without waiting", async () => {
+    // Only a newer Node can load an ES module at once; the others wait for ready().
+    if (!(process.features as { require_module?: boolean }).require_module) return;
+    const app = mkdtempSync(join(tmpdir(), "caudals-esm-")), cwd = process.cwd();
+    const dir = join(app, "node_modules", "openai"), slow = join(app, "node_modules", "slow");
+    for (const d of [dir, slow]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(app, "package.json"), "{}");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "openai", version: "6.0.0", type: "module", exports: { ".": { import: "./index.mjs" } } }));
+    writeFileSync(join(dir, "index.mjs"), `
+      class Completions { async create() { return ${JSON.stringify(CHAT_COMPLETION)}; } }
+      class OpenAI { constructor() { this.chat = { completions: new Completions() }; } }
+      OpenAI.Chat = { Completions }; OpenAI.Completions = Completions;
+      export { OpenAI, OpenAI as default };`);
+    writeFileSync(join(slow, "index.mjs"), "await new Promise((r) => setTimeout(r, 1)); export const late = true;");
+    try {
+      process.chdir(app);
+      init({ apiKey: TEST_KEY, baseUrl: h.api.url, agent: "patient-agent", flushIntervalMs: 60_000, logger: captureLogger([]) });
+      const { OpenAI } = createRequire(join(dir, "package.json"))(join(dir, "index.mjs")) as ReturnType<typeof fakeOpenAIModule>;
+      await new OpenAI().chat.completions.create({ model: "gpt-5-mini", messages: [] });
+      expect(loadEsmNow({ dir: slow, manifest: { exports: "./index.mjs" } })).toBeUndefined();
+    } finally {
+      process.chdir(cwd);
+      rmSync(app, { recursive: true, force: true });
+    }
+    await flush();
+    expect(h.sent("span").filter((s) => s.kind === "llm")).toHaveLength(1);
   });
 
   it("finds nothing to auto-instrument outside an app and still resolves ready()", async () => {

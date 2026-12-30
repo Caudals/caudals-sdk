@@ -4,6 +4,13 @@ All notable changes to the `caudals` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package
 follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.1 (2026-12-30)
+
+- The first model call of an app written with ES modules is recorded. `init()`
+  now patches those copies of the libraries at once, as it did with CommonJS,
+  in Node 20.19, 22.12 and later. An older Node still needs `await ready()`
+  before the first call.
+
 ## 0.3.0 (2026-12-27)
 
 - `playground()` offers a function to the playground of Caudals, and

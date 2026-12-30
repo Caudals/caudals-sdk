@@ -48,7 +48,7 @@ await caudals.session({ id: "conv-2041", userId: "patient-88" }, () => answer("I
 
 Each call to `answer` is a trace, the OpenAI call inside it an `llm` span with the model, the token usage and the messages. Traces are sent in the background, in batches, and on exit.
 
-`init()` patches `openai`, `@anthropic-ai/sdk` and the OpenAI Agents SDK when they are installed, and registers the AI SDK 7 telemetry integration. A CommonJS app is patched at once; an ES module app is patched a moment later, so `await caudals.ready()` before the first call when the app starts with one. In a bundled app, pass the modules yourself:
+`init()` patches `openai`, `@anthropic-ai/sdk` and the OpenAI Agents SDK when they are installed, and registers the AI SDK 7 telemetry integration. They are patched at once. Before Node 20.19 and 22.12, an ES module app is patched a moment later, so `await caudals.ready()` before the first call when the app starts with one. In a bundled app, pass the modules yourself:
 
 ```ts
 import * as openai from "openai";
