@@ -2,6 +2,8 @@ import { currentParent, getStore, runInContext, SpanRecord, type ModelInfo, type
 import { safeLog } from "../logger.js";
 import { endSpanRecord, startSpanRecord } from "../tracing.js";
 
+export { num, usageOf } from "../usage.js";
+
 /**
  * LLM spans opened by framework integrations (LangChain) whose model call does
  * not run inside our context. A provider call that starts while one of them is
@@ -150,19 +152,6 @@ export function pickParameters(body: Record<string, unknown>, keys: readonly str
   for (const key of keys) {
     const v = body[key];
     if (v !== undefined && v !== null) out[key] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-export function num(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-export function usageOf(fields: Usage): Usage | undefined {
-  const out: Usage = {};
-  for (const [k, v] of Object.entries(fields) as Array<[keyof Usage, unknown]>) {
-    const n = num(v);
-    if (n !== undefined) out[k] = n;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }

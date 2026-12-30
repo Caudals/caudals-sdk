@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import gzip
 import json
+import socket
+import threading
 import time
 
+import pytest
+
 import caudals
-from caudals import _exporter, _version
+from caudals import _exporter, _http, _version
 from caudals._exporter import Exporter
 from conftest import VALID_KEY, flush_and_get, wait_until
 
@@ -169,3 +173,76 @@ def test_shutdown_flushes(api, sdk):
     caudals.feedback("4bf92f3577b34da6a3ce929d0e0e4736", score=1)
     caudals.shutdown(5.0)
     assert len(api.ingested("feedback")) == 1
+
+
+def test_half_an_emoji_does_not_lose_the_events_around_it(api, sdk):
+    caudals.feedback("4bf92f3577b34da6a3ce929d0e0e4736", score=1, comment="cut \ud83d")
+    caudals.feedback("4bf92f3577b34da6a3ce929d0e0e4736", score=0, comment="whole")
+    flush_and_get(api)
+    assert [e["comment"] for e in api.ingested("feedback")] == ["cut ?", "whole"]
+
+
+def test_requests_stay_under_the_limit_in_bytes(api):
+    exporter = Exporter(api_key=VALID_KEY, base_url=api.url, flush_interval=60.0)
+    for i in range(4):
+        exporter.enqueue({**event(i), "comment": "語" * 700_000})  # 2.1 MB each
+    assert exporter.flush(10.0)
+    assert exporter.stats()["sent"] == 4
+    assert [len(b) for b in api.ingest_batches()] == [2, 2]
+    exporter.shutdown(1.0)
+
+
+def test_says_what_was_not_sent_when_it_stops(caplog, monkeypatch):
+    monkeypatch.setattr(_http, "request", lambda *args, **kwargs: time.sleep(0.3) or _http.Response(200, {}, b""))
+    exporter = Exporter(api_key=VALID_KEY, base_url="http://127.0.0.1:9", flush_interval=60.0)
+    exporter.enqueue(event(1))
+    exporter.shutdown(0.05)
+    assert "stopped with 1 events not sent" in caplog.text
+
+
+def answers_with(raw):
+    """The address of a server that says something that is not HTTP as it should be."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def talk():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.recv(65536)
+                conn.sendall(raw)
+
+    threading.Thread(target=talk, daemon=True).start()
+    return server, "127.0.0.1:%d" % server.getsockname()[1]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not http at all\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort",
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 5\r\nConnection: close\r\n\r\nplain",
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 12\r\nConnection: close\r\n\r\n" + gzip.compress(b"hello")[:12],
+    ],
+)
+@pytest.mark.parametrize("proxied", [False, True])
+def test_a_broken_answer_is_a_connection_error(raw, proxied, monkeypatch):
+    server, address = answers_with(raw)
+    try:
+        base_url = "http://" + address
+        if proxied:
+            monkeypatch.setenv("http_proxy", base_url)
+            monkeypatch.setenv("no_proxy", "")
+            base_url = "http://api.caudals.test"
+        with pytest.raises(caudals.CaudalsError, match="Could not reach"):
+            caudals.Client(api_key=VALID_KEY, base_url=base_url).me()
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("address", ["api.caudals.com", "http://127.0.0.1:port"])
+def test_a_wrong_address_is_a_connection_error(address):
+    with pytest.raises(caudals.CaudalsError, match="Could not reach"):
+        caudals.Client(api_key=VALID_KEY, base_url=address).me()

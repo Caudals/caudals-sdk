@@ -96,11 +96,18 @@ export interface Score {
   reason?: string | null;
 }
 
+/** A tool that the agent called to answer. */
+export interface ToolCall {
+  name: string;
+  arguments?: unknown;
+  result?: unknown;
+}
+
 export interface ResultUpload {
   case_id: string;
   /** Which run of the case this is, from 0. Leave it out when each case runs once. */
   trial?: number;
-  output: { text?: string; messages?: Message[] } | null;
+  output: { text?: string; messages?: Message[]; tool_calls?: ToolCall[]; context?: string[] } | null;
   trace_id?: string | null;
   latency_ms?: number | null;
   usage?: Record<string, number> | null;
@@ -205,7 +212,11 @@ export class CaudalsClient {
         parsed = undefined;
       }
     }
-    if (response.status >= 200 && response.status < 300) return parsed as T;
+    if (response.status >= 200 && response.status < 300) {
+      // A proxy, or a website at the wrong address, answers 200 with a page. That is not an empty answer.
+      if (parsed === undefined && text.trim()) throw new CaudalsError(notTheApi(this.baseUrl));
+      return parsed as T;
+    }
     const error = (parsed as { error?: { code?: string; message?: string; details?: unknown[] } } | undefined)?.error;
     const code = error?.code ?? statusCode(response.status);
     const message = error?.message ?? (text.slice(0, 200) || `HTTP ${response.status}`);
@@ -334,6 +345,10 @@ export class CaudalsClient {
   getTrace(id: string): Promise<Record<string, unknown>> {
     return this.request("GET", `/v1/traces/${encodeURIComponent(id)}`);
   }
+}
+
+export function notTheApi(baseUrl: string): string {
+  return `${baseUrl} did not answer with JSON, so it is not the Caudals API: check the base URL (--base-url, baseUrl or CAUDALS_BASE_URL).`;
 }
 
 function statusCode(status: number): string {

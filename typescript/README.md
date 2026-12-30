@@ -71,6 +71,8 @@ caudals.init({ agent: "patient-agent", instrumentModules: { openai } });
 | `autoInstrument` | | `true`, or `{ openai, anthropic, openaiAgents, vercelAI }` |
 | `logger` | | Prints `[caudals]` lines to stderr |
 
+On Node.js, the SDK and the command line go through the proxy of `HTTPS_PROXY`, except for the hosts in `NO_PROXY`. The proxy may have a user and a password (`http://user:password@proxy.example:3128`); SOCKS is not supported.
+
 `CAUDALS_ENABLED=false` wins over everything. With no key, no agent or `enabled: false` nothing is sent, and the tracing API keeps working at almost no cost.
 
 ## Tracing
@@ -80,6 +82,7 @@ import { trace, span, startSpan, session, feedback, agentConfig, getCurrentSpan,
 ```
 
 - `trace(name | options, fn)` wraps a function, sync or async, a generator or an async generator. The outermost call opens a trace; a call inside another trace opens a span (`kind: "function"` unless you give one). Arguments become the input (one argument as is, several as an array) and the return value the output; `captureInput`, `captureOutput`, `mapInput` and `mapOutput` change that. Errors mark the trace or span `error` and are thrown on unchanged.
+- A function may return a stream: a `ReadableStream`, a `Response`, an async iterable, or the result of `streamText`. You get back the same object, unread, and the trace ends when the stream does, with its text. In a serverless function, call `flush()` after the stream ends (`after()` in Next.js, `waitUntil()` elsewhere).
 - `span(options, fn)` runs `fn(handle)` now inside a span and returns what `fn` returns. With no trace around it the span opens an implicit trace that mirrors it.
 - `startSpan(options)` returns a handle you end yourself with `handle.end(output?)`.
 - The handle (`getCurrentSpan()`, or the argument of `span`) has `setOutput`, `setInput`, `setAttributes`, `setModel`, `setUsage`, `setTool`, `setRetrieval`, `setAgent`, `setHandoff`, `setError`, `setName`, and on the trace itself `setMetadata`, `setTags`, `setUserId` and `setSessionId`. Outside any span, `getCurrentSpan()` returns the trace.
@@ -126,7 +129,7 @@ Call it once at startup. It returns the fingerprint (SHA-256 of the canonical JS
 
 ### Sending
 
-`flush()` sends what is queued and `shutdown()` flushes and stops; both resolve and never throw. A short script that exits on its own is flushed on `beforeExit`; call `await flush()` before `process.exit()`. `stats()` reports `queued`, `sent`, `dropped`, `rejected` and `failed` events.
+`flush()` sends what is queued and `shutdown()` flushes and stops; both resolve and never throw. A short script that exits on its own is flushed on `beforeExit`; call `await flush()` before `process.exit()`. When Caudals cannot be reached, the program ends anyway after a few seconds and says how many events were not sent. `stats()` reports `queued`, `sent`, `dropped`, `rejected` and `failed` events.
 
 ## Integrations
 
@@ -246,7 +249,26 @@ report.assertThreshold();
 
 `evaluate` creates a local evaluation, runs your agent on every case of the dataset (4 at a time by default), each inside a trace, computes your code metrics, uploads the results, waits for the server's metrics and returns `passRate`, `counts`, the per-case `results` and `url`. Strings in `metrics` are server metric keys; functions are code metrics that return a boolean, a number from 0 to 1 (passed at 0.5) or `{ score, passed, reason }`, named after the function in kebab case.
 
-Your agent gets the case input (`{ messages }`) and the case; return a string, `{ text }`, `{ messages }`, a list of messages, or an OpenAI, Anthropic, LangChain or Agents SDK result. Multi-turn scenario cases run when you pass `simulateUser`, which plays the patient until it returns `null` or the case's `max_turns`:
+Your agent gets the case input (`{ messages, text }`) and the case; return a string, `{ text }`, `{ messages }`, a list of messages, an OpenAI, Anthropic, LangChain, AI SDK or Agents SDK result, or a stream or `Response`, which is read to its end.
+
+The metrics about tools and searches need to know what the agent called and found. Return it with the text:
+
+```ts
+agent: async (input) => {
+  const reply = await patientAgent.answer(input.messages);
+  return {
+    text: reply.text,
+    toolCalls: [{ name: "lookup_slots", arguments: { day: "monday" }, result: ["09:00"] }],
+    context: reply.documents.map((d) => d.text),
+    usage: { input_tokens: 120, output_tokens: 18, cost_usd: 0.0021 },
+    latencyMs: 1600,
+  };
+},
+```
+
+Every field is optional. An empty `toolCalls` says that no tool was called; without the field, Caudals knows nothing about tools. The tool calls that OpenAI, LangChain and the AI SDK write are read too, and so are those in `messages`. `usage` and `latencyMs` win over what the trace of the case saw. A field of the wrong shape is an error of its case, which says what is wrong, and the others go on. The type is `AgentAnswer`.
+
+Multi-turn scenario cases run when you pass `simulateUser`, which plays the patient until it returns `null` or the case's `max_turns`:
 
 ```ts
 simulateUser: ({ messages, scenario }) => patientSimulator.next(messages, scenario), // a string, or null to stop
@@ -274,7 +296,7 @@ npx caudals serve my-agent.ts --agent patient-agent
 
 Leave it running. It asks Caudals for questions and sends the answers back, so nothing on your computer is open to the internet and your keys stay in it. Every answer is also a trace of the `development` environment.
 
-A parameter is a boolean, a number, a text or a list of texts, whose first is the usual one. The third argument of the function has the whole conversation in `messages`, and in `conversation` an id that is the same in every message of it. The function returns what an agent of `evaluate` returns; with an object, `context` and `tool_calls` go to the metrics that read them. An answer may take 120 seconds, or up to 600 with `timeoutS`.
+A parameter is a boolean, a number, a text or a list of texts, whose first is the usual one. The third argument of the function has the whole conversation in `messages`, and in `conversation` an id that is the same in every message of it. The function returns what an agent of `evaluate` returns; with an object, `context` and `toolCalls` go to the metrics that read them. An answer may take 120 seconds, or up to 600 with `timeoutS`.
 
 A `.ts` file needs Node.js 22.18 or later; with an older one, give it the compiled file. `--name` says what to call this computer, and `--at-once` how many questions it answers at the same time (4).
 

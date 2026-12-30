@@ -80,7 +80,17 @@ const io: CliIO = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
-process.on("SIGINT", () => process.exit(0));
+// `traces tail` runs until it is stopped, so that is its good end. Anything else was cut.
+const follows = process.argv[2] === "traces";
+process.on("SIGINT", () => process.exit(follows ? 0 : 130));
+
+// `caudals … | head` closes the pipe before the end. The command still ends with its own exit code.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code !== "EPIPE") throw err;
+    if (follows) process.exit(0);
+  });
+}
 
 runCli(process.argv.slice(2), io).then(
   (code) => {

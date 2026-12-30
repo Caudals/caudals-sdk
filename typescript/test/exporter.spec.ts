@@ -167,6 +167,43 @@ describe("retries", () => {
     expect(e.stats().rejected).toBe(1);
   });
 
+  it("stops at the first request that nobody answers, and keeps the rest for the next flush", async () => {
+    let down = true;
+    const transport: Transport = async (request) => {
+      if (down) throw new Error("connect ECONNREFUSED");
+      return nodeTransport(request);
+    };
+    const e = exporter({ flushAt: 100_000, transport });
+    for (let i = 0; i < 3000; i++) e.enqueue(feedbackEvent(i));
+    await e.flush();
+    expect(h.sleeps).toEqual([500, 1000, 2000]);
+    expect(e.stats()).toMatchObject({ failed: 1000, queued: 2000, sent: 0 });
+    down = false;
+    await e.flush();
+    expect(e.stats()).toMatchObject({ failed: 1000, queued: 0, sent: 2000 });
+    await e.shutdown();
+  });
+
+  it("says what it could not send when it stops", async () => {
+    h.setup();
+    const e = exporter({ flushAt: 100_000, transport: async () => { throw new Error("connect ECONNREFUSED"); } });
+    for (let i = 0; i < 3000; i++) e.enqueue(feedbackEvent(i));
+    await e.shutdown();
+    expect(e.stats()).toMatchObject({ failed: 3000, queued: 0 });
+    expect(h.logs.map((l) => l.message).join("\n")).toContain("stopped with 2000 more events not sent");
+  });
+
+  it("does not pile up flushes while the API is slow", async () => {
+    let waiting = 0;
+    const e = exporter({ flushIntervalMs: 5, transport: () => { waiting++; return new Promise((_, reject) => setTimeout(() => reject(new Error("slow")), 100)); }, retry: { delaysMs: [] } });
+    for (let i = 0; i < 3000; i++) e.enqueue(feedbackEvent(i));
+    await new Promise((r) => setTimeout(r, 60));
+    await e.flush();
+    // The one on its way, at most one that was due, and this one.
+    expect(waiting).toBeLessThanOrEqual(3);
+    await e.shutdown();
+  });
+
   it("never throws when the API cannot be reached", async () => {
     const e = new Exporter({ apiKey: TEST_KEY, baseUrl: "http://127.0.0.1:9", retry: { sleep: async () => undefined } });
     e.enqueue(feedbackEvent(1));

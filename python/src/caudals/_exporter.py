@@ -38,7 +38,7 @@ class Exporter:
         self.flush_at = max(1, int(flush_at))
         self.max_queue_size = max(1, int(max_queue_size))
         self.timeout = timeout
-        self._sdk_json = dumps({"name": SDK_NAME, "version": __version__})
+        self._sdk_json = _encoded({"name": SDK_NAME, "version": __version__})
         self._init_state()
         self._closed = False
         _exporters.add(self)
@@ -116,7 +116,8 @@ class Exporter:
         if self._closed:
             return
         try:
-            self.flush(timeout)
+            if not self.flush(timeout):
+                logger.warning("Caudals: stopped with %d events not sent", self.pending())
         finally:
             self._closed = True
             with self._cond:
@@ -204,29 +205,29 @@ class Exporter:
     # -- sending ----------------------------------------------------------
 
     def _send(self, batch: List[Dict[str, Any]]) -> None:
-        parts: List[str] = []
+        parts: List[bytes] = []
         size = 0
         for event in batch:
             try:
-                text = dumps(event)
+                data = _encoded(event)
             except Exception as exc:
                 logger.warning("Caudals: dropped an event that is not JSON: %s", exc)
                 self.failed += 1
                 continue
-            if len(text) > MAX_BYTES_PER_REQUEST:
+            if len(data) > MAX_BYTES_PER_REQUEST:
                 logger.warning("Caudals: dropped a %s event larger than 4.5 MB", event.get("type"))
                 self.failed += 1
                 continue
-            if parts and size + len(text) > MAX_BYTES_PER_REQUEST:
+            if parts and size + len(data) > MAX_BYTES_PER_REQUEST:
                 self._post(parts)
                 parts, size = [], 0
-            parts.append(text)
-            size += len(text) + 1
+            parts.append(data)
+            size += len(data) + 1
         if parts:
             self._post(parts)
 
-    def _post(self, parts: List[str]) -> None:
-        body = ('{"sdk":%s,"events":[%s]}' % (self._sdk_json, ",".join(parts))).encode("utf-8")
+    def _post(self, parts: List[bytes]) -> None:
+        body = b'{"sdk":%s,"events":[%s]}' % (self._sdk_json, b",".join(parts))
         data, headers = _http.encode_json(body)
         headers.update(
             {
@@ -282,6 +283,11 @@ class Exporter:
                 first.get("code"),
                 first.get("message"),
             )
+
+
+def _encoded(value: Any) -> bytes:
+    # Half of an emoji, as a text cut in the wrong place has, is not UTF-8.
+    return dumps(value).encode("utf-8", errors="replace")
 
 
 def _error_message(resp: _http.Response) -> str:

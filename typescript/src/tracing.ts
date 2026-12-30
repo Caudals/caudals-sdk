@@ -19,9 +19,12 @@ import {
   type Usage,
 } from "./context.js";
 import { normalizeTraceId, nowIso, toIso } from "./ids.js";
+import { isIterator, isLive } from "./kinds.js";
+import { observeLive, type OnSettled } from "./live.js";
 import { safeLog, warnOnce } from "./logger.js";
 import { errorToJson } from "./serialize.js";
 import { buildSpanEvent, buildTraceEvent, canSend, emitSessionOnce, enqueue, getConfig } from "./state.js";
+import { aiSdkUsage } from "./usage.js";
 
 export type { SpanKind, ModelInfo, Usage, ToolInfo, RetrievalInfo, AgentInfo };
 
@@ -457,137 +460,36 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return !!value && (typeof value === "object" || typeof value === "function") && typeof (value as { then?: unknown }).then === "function";
 }
 
-function isAsyncIterator(value: unknown): value is AsyncIterator<unknown> & AsyncIterable<unknown> {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    typeof (value as { next?: unknown }).next === "function" &&
-    typeof (value as Record<symbol, unknown>)[Symbol.asyncIterator] === "function"
-  );
-}
-
-function isGenerator(value: unknown): value is Generator<unknown> {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    typeof (value as { next?: unknown }).next === "function" &&
-    typeof (value as { throw?: unknown }).throw === "function" &&
-    typeof (value as Record<symbol, unknown>)[Symbol.iterator] === "function"
-  );
-}
-
 function observeResult(result: unknown, opened: Opened, options: TraceOptions): unknown {
   if (isPromiseLike(result)) {
     // Observe on the side and hand back the original promise, so methods of
-    // promise subclasses keep working.
+    // promise subclasses keep working. This runs before the application gets the value.
     result.then(
-      (value) => {
-        if (isAsyncIterator(value) || isGenerator(value)) {
-          // A promise of a stream: keep the record open until it is consumed is
-          // not possible without replacing the value, so record what we have.
-          finish(opened.record, options, "[stream]");
-        } else {
-          finish(opened.record, options, value);
-        }
-      },
+      (value) => finishWith(value, opened, options),
       (err: unknown) => finish(opened.record, options, undefined, err ?? new Error("rejected")),
     );
     return result;
   }
-  if (isAsyncIterator(result)) return wrapAsyncIterator(result, opened, options);
-  if (isGenerator(result)) return wrapGenerator(result, opened, options);
-  finish(opened.record, options, result);
+  finishWith(result, opened, options);
   return result;
 }
 
-const MAX_COLLECTED = 1000;
-
-function collectedOutput(items: unknown[]): unknown {
-  if (items.length > 0 && items.every((i) => typeof i === "string")) return (items as string[]).join("");
-  return items;
+/** Ends the record with what the function returned, or once the application has read it when it is a stream. */
+function finishWith(result: unknown, opened: Opened, options: TraceOptions): void {
+  if (!isLive(result)) return finish(opened.record, options, result);
+  // `mapOutput` gets the chunks of a generator, and any other stream or response as it is.
+  if (options.mapOutput && !isIterator(result)) return finish(opened.record, options, result);
+  observeLive(result, settler(opened, options), (step) => runInContext(opened.state, step));
 }
 
-function wrapGenerator(gen: Generator<unknown>, opened: Opened, options: TraceOptions): Generator<unknown> {
-  const items: unknown[] = [];
-  let done = false;
-  const settle = (error?: unknown) => {
-    if (done) return;
-    done = true;
-    finish(opened.record, options, collectedOutput(items), error);
+/** Apart from `finishWith`, so that it does not keep the result in memory. */
+function settler({ record }: Opened, options: TraceOptions): OnSettled {
+  return ({ output, chunks, error, usage }) => {
+    if (record instanceof SpanRecord && record.kind === "llm" && !record.usage) record.usage = aiSdkUsage(usage);
+    // What arrived before a failure is worth keeping.
+    if (error !== undefined && record.output === undefined && options.captureOutput !== false && !options.mapOutput) record.output = output;
+    finish(record, options, options.mapOutput ? chunks : output, error);
   };
-  const step = (method: "next" | "return" | "throw", arg?: unknown): IteratorResult<unknown> => {
-    let res: IteratorResult<unknown>;
-    try {
-      res = runInContext(opened.state, () => (gen[method] as (a?: unknown) => IteratorResult<unknown>).call(gen, arg));
-    } catch (err) {
-      settle(err);
-      throw err;
-    }
-    if (res.done) settle();
-    else if (items.length < MAX_COLLECTED) items.push(res.value);
-    return res;
-  };
-  const wrapper = {
-    next: (arg?: unknown) => step("next", arg),
-    return: (value?: unknown) => {
-      const res = step("return", value);
-      settle();
-      return res;
-    },
-    throw: (err?: unknown) => step("throw", err),
-    [Symbol.iterator]() {
-      return wrapper;
-    },
-  };
-  return wrapper as unknown as Generator<unknown>;
-}
-
-function wrapAsyncIterator(
-  it: AsyncIterator<unknown> & AsyncIterable<unknown>,
-  opened: Opened,
-  options: TraceOptions,
-): AsyncGenerator<unknown> {
-  const items: unknown[] = [];
-  let done = false;
-  const settle = (error?: unknown) => {
-    if (done) return;
-    done = true;
-    finish(opened.record, options, collectedOutput(items), error);
-  };
-  const step = async (method: "next" | "return" | "throw", arg?: unknown): Promise<IteratorResult<unknown>> => {
-    const fn = (it as unknown as Record<string, unknown>)[method] as ((a?: unknown) => Promise<IteratorResult<unknown>>) | undefined;
-    if (typeof fn !== "function") {
-      if (method === "return") {
-        settle();
-        return { done: true, value: arg };
-      }
-      settle(arg);
-      throw arg;
-    }
-    let res: IteratorResult<unknown>;
-    try {
-      res = await runInContext(opened.state, () => fn.call(it, arg));
-    } catch (err) {
-      settle(err);
-      throw err;
-    }
-    if (res.done) settle();
-    else if (items.length < MAX_COLLECTED) items.push(res.value);
-    return res;
-  };
-  const wrapper = {
-    next: (arg?: unknown) => step("next", arg),
-    return: async (value?: unknown) => {
-      const res = await step("return", value);
-      settle();
-      return res;
-    },
-    throw: (err?: unknown) => step("throw", err),
-    [Symbol.asyncIterator]() {
-      return wrapper;
-    },
-  };
-  return wrapper as unknown as AsyncGenerator<unknown>;
 }
 
 export interface SpanOptions {

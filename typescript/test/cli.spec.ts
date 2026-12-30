@@ -1,7 +1,10 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliIO } from "../src/cli/run.js";
+import type { Transport } from "../src/http.js";
 import { TEST_KEY, tempDir, setupHarness } from "./helpers.js";
 import { VERSION } from "../src/version";
 
@@ -34,9 +37,9 @@ function io(env: Record<string, string | undefined>, extra: Partial<CliIO> & { o
   return { cli, out, err, sleeps };
 }
 
-async function caudals(args: string[], options: { env?: Record<string, string | undefined>; readSecret?: () => Promise<string>; readInput?: () => Promise<Buffer>; onSleep?: (n: number) => void | Promise<void>; openUrl?: (url: string) => void } = {}): Promise<Run> {
+async function caudals(args: string[], options: { env?: Record<string, string | undefined>; readSecret?: () => Promise<string>; readInput?: () => Promise<Buffer>; onSleep?: (n: number) => void | Promise<void>; openUrl?: (url: string) => void; transport?: Transport } = {}): Promise<Run> {
   const env = { CAUDALS_CONFIG: join(tempDir(), "caudals", "config.json"), CAUDALS_API_KEY: TEST_KEY, CAUDALS_BASE_URL: h.api.url, ...options.env };
-  const { cli, out, err, sleeps } = io(env, { ...(options.readSecret ? { readSecret: options.readSecret } : {}), ...(options.readInput ? { readInput: options.readInput } : {}), onSleep: options.onSleep, ...(options.openUrl ? { openUrl: options.openUrl } : {}) });
+  const { cli, out, err, sleeps } = io(env, { ...(options.readSecret ? { readSecret: options.readSecret } : {}), ...(options.readInput ? { readInput: options.readInput } : {}), onSleep: options.onSleep, ...(options.openUrl ? { openUrl: options.openUrl } : {}), ...(options.transport ? { transport: options.transport } : {}) });
   const code = await runCli(args, cli);
   return { code, stdout: out.join(""), stderr: err.join(""), sleeps };
 }
@@ -166,9 +169,42 @@ describe("caudals CLI", () => {
     expect(run.code).toBe(0);
     expect(run.stdout.split("\n")[0]).toMatch(/^SLUG\s+NAME\s+STATUS\s+PASS RATE/);
     expect(run.stdout).toContain("patient-agent");
-    expect(run.stdout).toContain("79%");
+    expect(run.stdout).toContain("79.0%");
     const json = await caudals(["agents", "--json"]);
     expect((JSON.parse(json.stdout) as Array<{ slug: string }>).map((a) => a.slug)).toEqual(["patient-agent", "booking-agent"]);
+  });
+
+  it("shows dates in the lists, and whole timestamps only as JSON", async () => {
+    for (const command of [["agents"], ["datasets", "list"], ["evaluations", "list"]]) {
+      const run = await caudals(command);
+      expect(run.code).toBe(0);
+      expect(run.stdout, command.join(" ")).toMatch(/\b\d{4}-\d\d-\d\d\b/);
+      expect(run.stdout, command.join(" ")).not.toMatch(/\dT\d/);
+      expect((await caudals([...command, "--json"])).stdout, command.join(" ")).toMatch(/\dT\d/);
+    }
+  });
+
+  it("does not take the next option as a value that was forgotten", async () => {
+    const run = await caudals(["datasets", "list", "--agent", "--json"]);
+    expect(run).toMatchObject({ code: 2, stderr: "caudals: --agent needs a value\n" });
+    expect(h.api.requests).toEqual([]);
+    // Any other text is a value, and so is one after an equals sign.
+    expect((await caudals(["datasets", "push", DATASET, "/nowhere.jsonl", "-m", "-- fixed"])).stderr).toContain("no such file");
+    expect((await caudals(["datasets", "push", DATASET, "/nowhere.jsonl", "--message=--agent"])).stderr).toContain("no such file");
+  });
+
+  it("says so when the address answers with something that is not the API", async () => {
+    const website = createServer((_, res) => res.end("<html>Welcome</html>"));
+    await new Promise<void>((done) => website.listen(0, "127.0.0.1", done));
+    const env = { CAUDALS_BASE_URL: `http://127.0.0.1:${(website.address() as AddressInfo).port}`, CAUDALS_CONFIG: join(tempDir(), "config.json") };
+    for (const command of [["agents"], ["issues", "list"], ["results", EVALUATION], ["login", "--api-key", TEST_KEY], ["login"]]) {
+      const run = await caudals(command, { env });
+      expect(run.code, command.join(" ")).toBe(3);
+      expect(run.stderr, command.join(" ")).toContain("not the Caudals API: check the base URL");
+      expect(run.stderr).not.toContain("<html>");
+    }
+    expect(existsSync(env.CAUDALS_CONFIG)).toBe(false);
+    await new Promise((done) => website.close(done));
   });
 
   describe("datasets", () => {
@@ -212,6 +248,22 @@ describe("caudals CLI", () => {
       expect(run.stdout).toContain("Created Booking basics");
     });
 
+    it("reads a file that starts with a byte order mark", async () => {
+      const file = join(tempDir(), "cases.jsonl");
+      writeFileSync(file, `\uFEFF${JSON.stringify({ key: "C-140", input: { messages: [] } })}\r\n`);
+      expect(await caudals(["datasets", "push", DATASET, file, "-m", "From Windows"])).toMatchObject({ code: 0, stderr: "" });
+      expect(h.api.requestsTo(`/v1/datasets/${DATASET}/versions`, "POST")[0].body).toMatchObject({ cases: [{ key: "C-140" }] });
+    });
+
+    it("says it cannot write or read a file as a wrong use, not as an error of the API", async () => {
+      const pull = await caudals(["datasets", "pull", DATASET, "-o", join(tempDir(), "nowhere", "cases.jsonl")]);
+      expect(pull.code).toBe(2);
+      expect(pull.stderr).toContain("cannot write");
+      const push = await caudals(["datasets", "push", DATASET, tempDir(), "-m", "A folder"]);
+      expect(push.code).toBe(2);
+      expect(push.stderr).toContain("cannot read");
+    });
+
     it("rejects a file that is not JSON Lines", async () => {
       const file = join(tempDir(), "cases.jsonl");
       writeFileSync(file, "{not json}\n");
@@ -234,7 +286,7 @@ describe("caudals CLI", () => {
       const run = await caudals(["eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--dataset-version", "2", "--wait", "--min-pass-rate", "0.5"]);
       expect(run.code).toBe(0);
       expect(run.stdout).toContain("completed");
-      expect(run.stdout).toContain("Pass rate:  50%");
+      expect(run.stdout).toContain("Pass rate:  50.0%");
       expect(run.stdout).toContain("2 passed, 1 partial, 1 failed, 0 errors, 4 scored");
       expect(run.stderr).toContain("meets the bar");
       expect(run.sleeps.length).toBeGreaterThan(0);
@@ -243,7 +295,7 @@ describe("caudals CLI", () => {
     it("exits 1 under the bar", async () => {
       const run = await caudals(["eval", "run", "--agent", "patient-agent", "--dataset", DATASET, "--min-pass-rate", "0.8"]);
       expect(run.code).toBe(1);
-      expect(run.stderr).toContain("under the bar of 80%");
+      expect(run.stderr).toContain("under the bar of 80.0%");
     });
 
     it("prints JSON with --json", async () => {
@@ -296,6 +348,23 @@ describe("caudals CLI", () => {
       expect(polls[1].query).toMatchObject({ order: "asc", since: "2026-12-19T09:12:03.120Z" });
     });
 
+    it("prints a trace once, however many it has shown", async () => {
+      const at = "2026-12-20T10:00:00.000Z";
+      const trace = (n: number) => ({ id: n.toString(16).padStart(32, "0"), started_at: at, status: "ok" });
+      let polls = 0;
+      // The last page repeats at every poll, as it does with traces that started at the same moment.
+      const transport: Transport = async () => {
+        polls++;
+        const first = Math.min(polls - 2, 299) * 200;
+        const data = polls === 1 ? [] : Array.from({ length: 200 }, (_, i) => trace(first + i));
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ data, next_cursor: null })) };
+      };
+      const run = await caudals(["traces", "tail", "--agent", "patient-agent", "--json", "--max-polls", "303"], { transport });
+      const ids = run.stdout.trim().split("\n").map((line) => (JSON.parse(line) as { id: string }).id);
+      expect(ids).toHaveLength(60_000);
+      expect(new Set(ids).size).toBe(60_000);
+    });
+
     it("prints JSON lines with --json and needs --agent", async () => {
       const run = await caudals(["traces", "tail", "--agent", "patient-agent", "--json", "--max-polls", "1"]);
       expect(JSON.parse(run.stdout.trim().split("\n")[0])).toMatchObject({ id: "4bf92f3577b34da6a3ce929d0e0e4736" });
@@ -307,10 +376,26 @@ describe("caudals CLI", () => {
     it("shows the verdict of every case", async () => {
       const run = await caudals(["results", EVALUATION]);
       expect(run.code).toBe(0);
-      expect(run.stdout).toContain("Pass rate:  50%");
+      expect(run.stdout).toContain("Pass rate:  50.0%");
       for (const key of ["C-101", "C-102", "C-112", "C-130"]) expect(run.stdout).toContain(key);
       const failed = await caudals(["results", EVALUATION, "--failed", "--json"]);
       expect((JSON.parse(failed.stdout) as { results: Array<{ verdict: string }> }).results.map((r) => r.verdict).sort()).toEqual(["fail", "partial"]);
+    });
+
+    it("shows why a case could not be judged", async () => {
+      const results = [
+        { case_id: "a", case_key: "C-1", verdict: "error", scores: [], error: "TimeoutError: no answer in 30 s" },
+        { case_id: "b", case_key: "C-2", verdict: "error", scores: [], error: { type: "TimeoutError", message: "no answer in 40 s" } },
+      ];
+      const transport: Transport = async ({ url }) => ({
+        status: 200,
+        headers: {},
+        body: Buffer.from(JSON.stringify(url.includes("/results") ? { data: results, next_cursor: null } : { id: EVALUATION, status: "completed" })),
+      });
+      const run = await caudals(["results", EVALUATION], { transport });
+      expect(run.code).toBe(0);
+      expect(run.stdout).toContain("no answer in 30 s");
+      expect(run.stdout).toContain("no answer in 40 s");
     });
 
     it("exits 3 when the evaluation does not exist or the API is down", async () => {

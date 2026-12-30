@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 import caudals
-from caudals._evaluate import normalize_output, normalize_score
+from caudals._evaluate import normalize_output, normalize_score, to_answer
 from conftest import VALID_KEY
 
 DATASET = "4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b8c"
@@ -130,6 +130,185 @@ def test_errors_in_the_agent_become_error_results(evaluating):
     assert "scores" not in failed or failed["scores"] == []
     assert {r.case_key: r.verdict for r in result.results}["C-102"] == "error"
     assert result.counts["errors"] == 1
+
+
+def answered(api, agent, metrics=()):
+    """Runs an agent on one question, and gives the result that was uploaded."""
+    api.reset()
+
+    def on_one(question, case):
+        return agent() if case["key"] == "C-102" else "ok"
+
+    result = caudals.evaluate(on_one, dataset=DATASET, version=1, metrics=list(metrics), poll_interval=0.01, verbose=False)
+    (upload,) = api.calls("/v1/evaluations/%s/results" % result.id, "POST")
+    return result, next(r for r in upload.body["results"] if (r.get("output") or {}).get("text") != "ok")
+
+
+CALL = {"name": "search", "arguments": {"q": "fees"}}
+
+
+def test_uploads_the_tools_the_context_the_usage_and_the_latency_of_an_answer(evaluating):
+    seen = []
+
+    def looks_it_up(output, raw):
+        if isinstance(raw, dict):
+            seen.append((output, raw["tool_calls"][0]["name"], raw["context"]))
+        return True
+
+    _, uploaded = answered(
+        evaluating,
+        lambda: {
+            "text": "Monday at 09:00 is free.",
+            "tool_calls": [{"name": "lookup_slots", "arguments": {"day": "monday"}, "result": ["09:00"]}, {"name": "close"}],
+            "context": ["We open at 09:00."],
+            "usage": {"input_tokens": 120, "output_tokens": 18, "cost_usd": 0.0021},
+            "latency_ms": 1600,
+        },
+        [looks_it_up],
+    )
+    assert uploaded["output"] == {
+        "text": "Monday at 09:00 is free.",
+        "tool_calls": [{"name": "lookup_slots", "arguments": {"day": "monday"}, "result": ["09:00"]}, {"name": "close"}],
+        "context": ["We open at 09:00."],
+    }
+    assert uploaded["usage"] == {"input_tokens": 120, "output_tokens": 18, "cost_usd": 0.0021}
+    assert uploaded["latency_ms"] == 1600
+    assert seen == [("Monday at 09:00 is free.", "lookup_slots", ["We open at 09:00."])]
+
+
+class Thing:
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+
+@pytest.mark.parametrize(
+    "value,output",
+    [
+        ({"text": "a", "tool_calls": [], "context": []}, {"text": "a", "tool_calls": [], "context": []}),
+        ({"text": "a"}, {"text": "a"}),
+        ({"tool_calls": [CALL]}, {"text": "", "tool_calls": [CALL]}),
+        ({"text": "a", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "search", "arguments": '{"q": "fees"}'}}]}, {"text": "a", "tool_calls": [CALL]}),
+        ({"text": "a", "context": "one passage"}, {"text": "a", "context": ["one passage"]}),
+        ({"text": "a", "context": [Thing(page_content="from LangChain", metadata={})]}, {"text": "a", "context": ["from LangChain"]}),
+        # A chain of LangChain, and a state with a field of the same name that is something else.
+        ({"input": "fees?", "answer": "20 €", "context": [Thing(page_content="Fees")]}, {"text": "20 €", "context": ["Fees"]}),
+        ({"answer": "20 €", "context": {"user": 3}, "tool_calls": 2}, {"text": "20 €"}),
+        (Thing(text="a", tool_calls=[Thing(name="search", arguments={"q": "fees"})], context=None), {"text": "a", "tool_calls": [CALL]}),
+        # A completion of OpenAI that only calls a tool.
+        (Thing(choices=[Thing(message=Thing(role="assistant", content=None, tool_calls=[Thing(id="1", function=Thing(name="search", arguments='{"q": "fees"}'))]))]), {"text": "", "tool_calls": [CALL]}),
+        # An agent of LangGraph: what it called since the question, with what came back.
+        (
+            {
+                "messages": [
+                    Thing(type="human", content="before"),
+                    Thing(type="ai", content="", tool_calls=[{"id": "0", "name": "old", "args": {}}]),
+                    Thing(type="human", content="fees?"),
+                    Thing(type="ai", content="", tool_calls=[{"id": "1", "name": "search", "args": {"q": "fees"}}]),
+                    Thing(type="tool", content="20 €", tool_call_id="1"),
+                    Thing(type="ai", content="It is 20 €", tool_calls=[]),
+                ],
+                "remaining": 4,
+            },
+            {"text": "It is 20 €", "tool_calls": [dict(CALL, result="20 €")]},
+        ),
+    ],
+)
+def test_reads_the_shapes_of_an_answer(value, output):
+    assert to_answer(value).output == output
+
+
+@pytest.mark.parametrize(
+    "value,says",
+    [
+        ({"text": "a", "tool_calls": "search"}, 'tool_calls is a list of {"name", "arguments", "result"}, not \'search\''),
+        ({"text": "a", "tool_calls": [{"arguments": {}}]}, "tool_calls[0] needs the name of the tool"),
+        ({"text": "a", "tool_calls": ["search"]}, "tool_calls[0] is {"),
+        ({"text": "a", "context": ["fine", 3]}, "context[1] is the text of a passage, not 3"),
+        ({"text": "a", "context": {"url": "x"}}, "context is a list"),
+        ({"text": "a", "usage": {"cost_usd": "0.1"}}, "usage.cost_usd is a number, not '0.1'"),
+        ({"text": "a", "latency_ms": -1}, "latency_ms is a number of milliseconds, not -1"),
+        ({"text": "a", "latency_ms": float("nan")}, "latency_ms is a number of milliseconds, not nan"),
+        ({"text": 3, "context": []}, "text is a string, not 3"),
+    ],
+)
+def test_a_wrong_shape_is_an_error_of_its_question_with_its_name(evaluating, value, says):
+    result, uploaded = answered(evaluating, lambda: value)
+    assert "output" not in uploaded
+    assert uploaded["error"]["type"] == "TypeError"
+    assert uploaded["error"]["message"].startswith("The answer to C-102 cannot be scored: " + says)
+    assert result.status == "completed" and result.counts["errors"] == 1
+    assert "C-102" in next(r for r in result.results if r.case_key == "C-102").error["message"]
+
+
+def test_reads_an_answer_that_comes_as_a_stream(evaluating):
+    def parts():
+        yield "Mon"
+        with caudals.span(name="inside"):
+            yield "day"
+
+    async def async_parts():
+        yield "Mon"
+        yield "day"
+
+    async def later():
+        return {"text": "Monday", "tool_calls": [CALL]}
+
+    _, uploaded = answered(evaluating, parts)
+    assert uploaded["output"] == {"text": "Monday"}
+    assert evaluating.ingested("span")[0]["trace_id"] == uploaded["trace_id"]
+    assert answered(evaluating, async_parts)[1]["output"] == {"text": "Monday"}
+    assert answered(evaluating, later)[1]["output"] == {"text": "Monday", "tool_calls": [CALL]}
+    assert answered(evaluating, lambda: Thing(status_code=200, headers={}, text='{"text": "Monday", "context": ["p"]}'))[1]["output"] == {"text": "Monday", "context": ["p"]}
+    assert answered(evaluating, lambda: Thing(status_code=503, headers={}, text="no model"))[1]["error"] == {"type": "RuntimeError", "message": "The agent answered 503: no model"}
+
+
+async def test_reads_the_stream_of_an_async_agent(evaluating):
+    async def agent(question):
+        async def parts():
+            yield "Mon"
+            yield "day"
+
+        return parts()
+
+    async def sync_parts(question):
+        return (p for p in ("Mon", "day"))
+
+    for one in (agent, sync_parts):
+        evaluating.reset()
+        result = await caudals.aevaluate(one, dataset=DATASET, version=1, poll_interval=0.01, verbose=False)
+        uploads = evaluating.calls("/v1/evaluations/%s/results" % result.id, "POST")[0].body["results"]
+        assert [r["output"] for r in uploads] == [{"text": "Monday"}] * 2
+
+
+def test_adds_up_the_tools_of_a_conversation(evaluating):
+    def agent(messages):
+        return {"text": "Tell me more", "tool_calls": [{"name": "turn-%d" % len(messages)}], "context": ["p"], "usage": {"cost_usd": 0.5}, "latency_ms": 10}
+
+    result = caudals.evaluate(agent, dataset=DATASET, simulate_user=lambda scenario, messages: "And then?" if len(messages) < 3 else None, poll_interval=0.01, verbose=False)
+    uploads = evaluating.calls("/v1/evaluations/%s/results" % result.id, "POST")[0].body["results"]
+    conversation = next(r for r in uploads if "messages" in r["output"])
+    assert conversation["output"]["tool_calls"] == [{"name": "turn-1"}, {"name": "turn-3"}]
+    assert conversation["output"]["context"] == ["p", "p"]
+    assert (conversation["usage"], conversation["latency_ms"]) == ({"cost_usd": 1.0}, 20)
+
+
+def test_an_answer_that_is_not_json_or_not_unicode_is_still_sent(evaluating):
+    _, uploaded = answered(evaluating, lambda: {"text": "half \ud83d", "tool_calls": [{"name": "search", "result": float("nan")}]})
+    assert uploaded["output"] == {"text": "half ?", "tool_calls": [{"name": "search", "result": "nan"}]}
+
+
+def test_splits_uploads_that_would_be_too_large_for_one_call(evaluating):
+    def agent(question):
+        return {"text": "ok", "context": ["x" * 250_000] * 8}
+
+    result = caudals.evaluate(agent, dataset=DATASET, poll_interval=0.01, verbose=False)
+    assert [len(c.body["results"]) for c in evaluating.calls("/v1/evaluations/%s/results" % result.id, "POST")] == [2, 1]
+
+
+def test_an_error_that_comes_back_as_a_text(evaluating, monkeypatch):
+    monkeypatch.setattr(caudals.Client, "list_results", lambda self, id: [{"case_id": "x", "verdict": "error", "error": "TimeoutError: no answer"}])
+    result = caudals.evaluate(patient_agent, dataset=DATASET, version=1, poll_interval=0.01, verbose=False)
+    assert result.results[0].error == {"type": "Error", "message": "TimeoutError: no answer"}
 
 
 def test_results_are_uploaded_in_batches_of_100(evaluating):

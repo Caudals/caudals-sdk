@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ._version import SDK_NAME, __version__
@@ -116,7 +117,10 @@ def _checkin(scheme: str, host: str, port: int, conn: http.client.HTTPConnection
 
 def _decode_body(headers: Mapping[str, str], body: bytes) -> bytes:
     if body and headers.get("content-encoding", "").lower() == "gzip":
-        return gzip.decompress(body)
+        try:
+            return gzip.decompress(body)
+        except (OSError, EOFError, zlib.error) as err:
+            raise TransportError("the answer arrived broken: %s" % err) from err
     return body
 
 
@@ -128,10 +132,10 @@ def _request_urllib(
     body: Optional[bytes],
     timeout: float,
 ) -> Response:
-    req = urllib.request.Request(url, data=body, method=method.upper())
-    for key, value in headers.items():
-        req.add_header(key, value)
     try:
+        req = urllib.request.Request(url, data=body, method=method.upper())
+        for key, value in headers.items():
+            req.add_header(key, value)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
             return Response(resp.status, hdrs, _decode_body(hdrs, resp.read()))
@@ -142,8 +146,8 @@ def _request_urllib(
             data = b""
         hdrs = {k.lower(): v for k, v in err.headers.items()} if err.headers else {}
         return Response(err.code, hdrs, _decode_body(hdrs, data))
-    except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as err:
-        raise TransportError(str(getattr(err, "reason", err))) from err
+    except (urllib.error.URLError, http.client.HTTPException, socket.timeout, ConnectionError, OSError, ValueError) as err:
+        raise TransportError(str(getattr(err, "reason", err)) or type(err).__name__) from err
 
 
 def request(
@@ -165,7 +169,11 @@ def request(
         return _request_urllib(method, url, headers=req_headers, body=body, timeout=timeout)
 
     host = parsed.hostname
-    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        given_port = parsed.port
+    except ValueError as err:
+        raise TransportError(str(err)) from err
+    port = given_port or (443 if scheme == "https" else 80)
     target = parsed.path or "/"
     if parsed.query:
         target = f"{target}?{parsed.query}"
@@ -246,7 +254,7 @@ def encode_json(payload: Any, *, gzip_threshold: int = GZIP_THRESHOLD) -> tuple:
     """JSON-encode ``payload`` and gzip it when large. Returns (body, headers)."""
     raw = payload if isinstance(payload, bytes) else json.dumps(
         payload, ensure_ascii=False, separators=(",", ":"), default=str
-    ).encode("utf-8")
+    ).encode("utf-8", errors="replace")  # half of an emoji is not UTF-8
     headers = {"Content-Type": "application/json"}
     if len(raw) > gzip_threshold:
         headers["Content-Encoding"] = "gzip"

@@ -5,7 +5,7 @@ import { CaudalsAPIError, CaudalsError } from "../errors.js";
 import type { Transport } from "../http.js";
 import { VERSION, DEFAULT_BASE_URL } from "../version.js";
 import { bool, list, parseArgs, positiveInteger, positiveNumber, str, UsageError, type FlagSpec, type Parsed } from "./args.js";
-import { json, percent, short, table } from "./format.js";
+import { day, json, percent, short, table } from "./format.js";
 import { approveInBrowser } from "./login.js";
 import { isCommand, RESOURCES, type Command, type Context } from "./resources.js";
 import { serve } from "./serve.js";
@@ -195,7 +195,7 @@ async function agents(argv: string[], io: CliIO): Promise<number> {
   ctx.out(
     table(
       ["SLUG", "NAME", "STATUS", "PASS RATE", "LAST EVALUATION"],
-      list.map((a) => [a.slug, a.name, a.status, percent(a.pass_rate), a.last_evaluation_at ?? null]),
+      list.map((a) => [a.slug, a.name, a.status, percent(a.pass_rate), day(a.last_evaluation_at)]),
     ),
   );
   return EXIT_OK;
@@ -225,7 +225,7 @@ async function datasetsList(argv: string[], io: CliIO): Promise<number> {
     ctx.err("No datasets yet.");
     return EXIT_OK;
   }
-  ctx.out(table(["ID", "NAME", "VERSION", "CASES", "UPDATED"], list.map((d) => [d.id, d.name, d.latest_version, d.case_count, d.updated_at ?? null])));
+  ctx.out(table(["ID", "NAME", "VERSION", "CASES", "UPDATED"], list.map((d) => [d.id, d.name, d.latest_version, d.case_count, day(d.updated_at)])));
   return EXIT_OK;
 }
 
@@ -243,7 +243,11 @@ async function datasetsPull(argv: string[], io: CliIO): Promise<number> {
   const output = str(ctx.parsed, "output");
   const label = `${dataset.name} v${version ?? dataset.latest_version ?? "latest"}`;
   if (output && output !== "-") {
-    writeFileSync(output, body);
+    try {
+      writeFileSync(output, body);
+    } catch (err) {
+      throw new UsageError(`cannot write ${output}: ${err instanceof Error ? err.message : String(err)}`);
+    }
     ctx.err(`Wrote ${cases.length} cases of ${label} to ${output}`);
   } else {
     ctx.out(body);
@@ -254,7 +258,14 @@ async function datasetsPull(argv: string[], io: CliIO): Promise<number> {
 
 function readJsonl(file: string): unknown[] {
   if (!existsSync(file)) throw new UsageError(`no such file: ${file}`);
-  const lines = readFileSync(file, "utf8").split(/\r?\n/);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    throw new UsageError(`cannot read ${file}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  // Some editors of Windows start the file with a mark that is not JSON.
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
   const out: unknown[] = [];
   lines.forEach((line, index) => {
     if (!line.trim()) return;
@@ -439,6 +450,8 @@ async function traces(argv: string[], io: CliIO): Promise<number> {
   const print = (t: TraceSummary) => {
     if (seen.has(t.id)) return;
     seen.add(t.id);
+    // The oldest leave first: the ones at the edge of the next page must still be known.
+    if (seen.size > 5_000) seen.delete(seen.values().next().value as string);
     ctx.out(ctx.asJson ? `${JSON.stringify(t)}\n` : traceLine(t));
   };
   // First the latest few traces, oldest first, then everything newer as it arrives.
@@ -458,12 +471,13 @@ async function traces(argv: string[], io: CliIO): Promise<number> {
       }
       cursor = page.next_cursor ?? undefined;
     } while (cursor);
-    if (seen.size > 50_000) seen.clear();
   }
   return EXIT_OK;
 }
 
 function scoreCell(r: EvaluationResult): string {
+  const error = r.error as { message?: unknown } | string | null | undefined;
+  if (r.verdict === "error" && error) return short(typeof error === "string" ? error : (error.message ?? error), 70);
   return (r.scores ?? []).map((s) => `${s.metric} ${s.passed === true ? "pass" : s.passed === false ? "fail" : "-"}`).join(", ");
 }
 

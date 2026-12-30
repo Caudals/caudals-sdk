@@ -43,6 +43,10 @@ class CaudalsConnectionError(CaudalsError):
     pass
 
 
+def not_the_api(base_url: str) -> str:
+    return "%s did not answer with JSON, so it is not the Caudals API: check the base URL (--base-url, base_url or CAUDALS_BASE_URL)." % base_url
+
+
 def is_uuid(value: str) -> bool:
     return bool(_UUID.match(str(value)))
 
@@ -103,10 +107,13 @@ class Client:
             raise CaudalsConnectionError("Could not reach %s: %s" % (self.base_url, exc)) from exc
         if not resp.ok:
             raise _api_error(resp)
+        if not resp.body.strip():
+            return None
         try:
             return resp.json()
         except ValueError:
-            return None
+            # A proxy, or a website at the wrong address, answers 200 with a page. That is not an empty answer.
+            raise CaudalsError(not_the_api(self.base_url)) from None
 
     def paginate(self, path: str, params: Optional[Dict[str, Any]] = None, limit: int = 200) -> Iterator[Dict[str, Any]]:
         query = dict(params or {})

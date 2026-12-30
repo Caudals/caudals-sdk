@@ -20,13 +20,17 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from ._answer import Answer, AnswerError, add_up, needs_loop, read_answer, read_async, read_live
 from ._client import CaudalsError, Client, is_uuid
 from ._ids import new_uuid
+from ._live import is_live
 from ._sdk import get_sdk
 from ._serialize import to_jsonable
 from ._tracing import Trace, activate, deactivate
 
 RESULTS_PER_CALL = 100
+# A result with long passages is not small, and the API refuses a call that is too large.
+BYTES_PER_CALL = 4_500_000
 TERMINAL = ("completed", "failed", "cancelled")
 _TEXT_PARAMS = ("question", "text", "prompt", "message", "query")
 _METRIC_PARAMS = ("output", "case", "input", "expected", "text", "messages", "raw")
@@ -279,6 +283,14 @@ def message_dict(message: Any) -> Dict[str, Any]:
     return {"role": role, "content": to_jsonable(getattr(message, "content", None))}
 
 
+def _role(message: Any) -> Any:
+    return message_dict(message)["role"]
+
+
+def to_answer(raw: Any) -> Answer:
+    return read_answer(raw, normalize_output, _role)
+
+
 def last_user_text(messages: Sequence[Any]) -> str:
     for message in reversed(list(messages or [])):
         item = message_dict(message)
@@ -326,7 +338,8 @@ def _text_of(value: Any) -> Optional[str]:
     final = getattr(value, "final_output", None)
     if final is not None:
         return str(final)
-    return None
+    text = getattr(value, "text", None)
+    return text if isinstance(text, str) else None
 
 
 def normalize_output(value: Any) -> Dict[str, Any]:
@@ -466,14 +479,26 @@ class _Runner:
         if self.is_async:
             token = activate(trace)
             try:
-                return await self.fn(*args)
+                value = await read_async(await self.fn(*args))
             finally:
                 deactivate(token)
+        else:
+            value = await self._in_thread(trace, lambda: self.fn(*args))
+            if needs_loop(value):
+                token = activate(trace)
+                try:
+                    value = await read_async(value)
+                finally:
+                    deactivate(token)
+        return await self._in_thread(trace, lambda: value) if is_live(value) else value
+
+    async def _in_thread(self, trace: Trace, fn: Callable[[], Any]) -> Any:
+        """A generator runs as it is read, so that happens here too."""
 
         def run() -> Any:
             token = activate(trace)
             try:
-                return self.fn(*args)
+                return read_live(fn())
             finally:
                 deactivate(token)
 
@@ -481,23 +506,29 @@ class _Runner:
         ctx = contextvars.copy_context()
         return await loop.run_in_executor(self.executor, ctx.run, run)
 
+    async def _ask(self, trace: Trace, case: Dict[str, Any], messages: Optional[List[Any]] = None) -> Answer:
+        """One answer of the agent. An answer that cannot be read is an error of
+        its question, as one that raises."""
+        raw = await self._call_agent(trace, _agent_args(self.style, self.wants_case, case, messages))
+        try:
+            return to_answer(raw)
+        except AnswerError as exc:
+            raise TypeError("The answer to %s cannot be scored: %s" % (case.get("key") or case.get("id"), exc)) from None
+
     async def run_case(self, case: Dict[str, Any]) -> Dict[str, Any]:
         async with self.semaphore:
             trace = self._trace(case)
             started = time.perf_counter()
-            raw: Any = None
+            answer: Optional[Answer] = None
             error: Optional[Dict[str, str]] = None
             try:
-                if case.get("scenario"):
-                    output = await self._run_scenario(trace, case)
-                    raw = output
-                else:
-                    raw = await self._call_agent(trace, _agent_args(self.style, self.wants_case, case))
-                    output = normalize_output(raw)
+                answer = await (self._run_scenario(trace, case) if case.get("scenario") else self._ask(trace, case))
             except Exception as exc:
                 error = {"type": type(exc).__name__, "message": str(exc) or type(exc).__name__}
-                output = None
+            output = answer.output if answer else None
             latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            if answer and answer.latency_ms is not None:
+                latency_ms = answer.latency_ms
             if error is not None:
                 trace.set_error(error)
             trace.end(output=output)
@@ -506,19 +537,20 @@ class _Runner:
                 "output": output,
                 "trace_id": trace.id if trace.recording else None,
                 "latency_ms": latency_ms,
-                "usage": _usage(trace.usage),
+                "usage": _usage(_all_usage(trace.usage, answer)),
                 "error": error,
                 "scores": [],
             }
-            if error is None:
-                result["scores"] = await self._score(raw, output or {}, case)
+            if answer is not None:
+                result["scores"] = await self._score(answer.raw, answer.output, case)
             return result
 
-    async def _run_scenario(self, trace: Trace, case: Dict[str, Any]) -> Dict[str, Any]:
+    async def _run_scenario(self, trace: Trace, case: Dict[str, Any]) -> Answer:
         scenario = case.get("scenario") or {}
         assert self.simulate_user is not None
         max_turns = int(scenario.get("max_turns") or 8)
         messages: List[Dict[str, Any]] = [message_dict(m) for m in ((case.get("input") or {}).get("messages") or [])]
+        answers: List[Answer] = []
         for _ in range(max_turns):
             # The question may bring the first message, which the agent answers before anybody writes another.
             if not messages or messages[-1].get("role") != "user":
@@ -526,13 +558,24 @@ class _Runner:
                 if turn is None:
                     break
                 messages.append(turn if isinstance(turn, dict) else {"role": "user", "content": str(turn)})
-            reply = await self._call_agent(trace, _agent_args(self.style, self.wants_case, case, messages))
-            reply_output = normalize_output(reply)
+            answers.append(await self._ask(trace, case, messages))
+            reply_output = answers[-1].output
             if "messages" in reply_output and reply_output["messages"]:
                 messages = reply_output["messages"]
             else:
                 messages.append({"role": "assistant", "content": reply_output.get("text", "")})
-        return {"messages": messages}
+        output: Dict[str, Any] = {"messages": messages}
+        for key in ("tool_calls", "context"):
+            if any(key in a.output for a in answers):
+                output[key] = [item for a in answers for item in a.output.get(key) or []]
+        latencies = [a.latency_ms for a in answers if a.latency_ms is not None]
+        return Answer(
+            output=output,
+            raw=output,
+            usage=add_up([a.usage for a in answers]),
+            reported_usage=add_up([a.reported_usage for a in answers]),
+            latency_ms=sum(latencies) if latencies and len(latencies) == len(answers) else None,
+        )
 
     async def _score(self, raw: Any, output: Dict[str, Any], case: Dict[str, Any]) -> List[Dict[str, Any]]:
         scores = []
@@ -556,6 +599,35 @@ def _usage(usage: Dict[str, float]) -> Optional[Dict[str, Any]]:
     if not usage:
         return None
     return {k: (int(v) if k != "cost_usd" and float(v).is_integer() else v) for k, v in usage.items()}
+
+
+def _all_usage(seen: Dict[str, float], answer: Optional[Answer]) -> Dict[str, float]:
+    """What the function says it used wins over what the trace saw."""
+    if answer is None:
+        return seen
+    return {**seen, **answer.usage} if answer.usage else seen or answer.reported_usage or {}
+
+
+def _batches(results: List[Dict[str, Any]]) -> Iterable[List[Dict[str, Any]]]:
+    batch: List[Dict[str, Any]] = []
+    size = 0
+    for result in results:
+        # Whatever the function returned, what goes out is JSON.
+        clean = to_jsonable({k: v for k, v in result.items() if v is not None})
+        length = len(json.dumps(clean, ensure_ascii=False, default=str).encode("utf-8", errors="replace"))
+        if len(batch) >= RESULTS_PER_CALL or (batch and size + length > BYTES_PER_CALL):
+            yield batch
+            batch, size = [], 0
+        batch.append(clean)
+        size += length
+    if batch:
+        yield batch
+
+
+def _case_error(error: Any) -> Optional[Dict[str, Any]]:
+    if not error:
+        return None
+    return error if isinstance(error, dict) else {"type": "Error", "message": str(error)}
 
 
 def _slug(agent: Any) -> Optional[str]:
@@ -654,10 +726,8 @@ async def aevaluate(
         errors = sum(1 for r in results if r.get("error"))
         if errors:
             _say(verbose, "%d of %d cases raised; their results carry the error" % (errors, len(results)))
-        for start in range(0, len(results), RESULTS_PER_CALL):
-            batch = [{k: v for k, v in r.items() if v is not None} for r in results[start : start + RESULTS_PER_CALL]]
-            key = new_uuid()
-            await asyncio.to_thread(api.post_results, evaluation_id, batch, key)
+        for batch in _batches(results):
+            await asyncio.to_thread(api.post_results, evaluation_id, batch, new_uuid())
         _say(verbose, "Uploaded %d results" % len(results))
         await asyncio.to_thread(sdk.flush, 10.0)
         await asyncio.to_thread(api.complete_evaluation, evaluation_id)
@@ -684,6 +754,7 @@ async def aevaluate(
         interval = min(interval * 1.5, 10.0)
 
     rows = await asyncio.to_thread(api.list_results, evaluation_id)
+    errors_by_case = {r["case_id"]: r["error"] for r in results}
     case_results = [
         CaseResult(
             case_id=row.get("case_id"),
@@ -693,7 +764,7 @@ async def aevaluate(
             output=row.get("output"),
             latency_ms=row.get("latency_ms"),
             trace_id=row.get("trace_id"),
-            error=row.get("error"),
+            error=errors_by_case.get(row.get("case_id")) or _case_error(row.get("error")),
         )
         for row in rows
     ]
@@ -739,7 +810,12 @@ def evaluate(
     parameter is named ``messages`` it gets the list, if ``question``,
     ``text``, ``prompt``, ``message`` or ``query`` the last user message, if
     ``case`` the whole case. It may be sync or async and may return a string,
-    a dict with ``text`` or ``messages``, or a framework result.
+    a dict with ``text`` or ``messages``, a framework result, or a generator
+    or stream of any of them. The dict may also carry ``tool_calls``
+    (``[{"name", "arguments", "result"}]``, empty when no tool was called) and
+    ``context`` (the text of each passage found), which the metrics about tools
+    and searches need, and ``usage`` (``input_tokens``, ``output_tokens``,
+    ``cost_usd``) and ``latency_ms``, which win over what the trace saw.
 
     ``metrics`` mixes Caudals metric keys (strings) and code metrics:
     functions of ``output`` (the answer text) and ``case`` returning a bool, a

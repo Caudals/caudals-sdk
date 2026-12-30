@@ -12,7 +12,12 @@ export function table(headers: string[], rows: Array<Array<string | number | nul
 }
 
 export function percent(rate: unknown): string {
-  return typeof rate === "number" && Number.isFinite(rate) ? `${Math.round(rate * 1000) / 10}%` : "-";
+  return typeof rate === "number" && Number.isFinite(rate) ? `${(rate * 100).toFixed(1)}%` : "-";
+}
+
+/** The date of a timestamp: a list has no room for the time. `--json` prints it whole. */
+export function day(value: unknown): string {
+  return typeof value === "string" ? value.slice(0, 10) : "";
 }
 
 export function short(value: unknown, max = 60): string {

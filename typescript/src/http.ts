@@ -1,6 +1,7 @@
 import * as http from "node:http";
 import * as https from "node:https";
 import { gunzip, gzip } from "node:zlib";
+import { throughProxy } from "./proxy.js";
 
 export interface HttpRequest {
   method: string;
@@ -28,7 +29,7 @@ export class NetworkError extends Error {
 const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16 });
 const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16 });
 
-/** One HTTP request over node:http or node:https with keep-alive pooling and gzip response support. */
+/** One HTTP request over node:http or node:https, through the proxy of the environment when there is one, with keep-alive pooling and gzip response support. */
 export const nodeTransport: Transport = (request) =>
   new Promise<HttpResponse>((resolve, reject) => {
     let url: URL;
@@ -39,13 +40,26 @@ export const nodeTransport: Transport = (request) =>
       return;
     }
     const isHttps = url.protocol === "https:";
-    const lib = isHttps ? https : http;
+    let proxied: ReturnType<typeof throughProxy>;
+    try {
+      proxied = throughProxy(url);
+    } catch (err) {
+      reject(new NetworkError(err instanceof Error ? err.message : String(err), err));
+      return;
+    }
+    const lib = proxied?.lib ?? (isHttps ? https : http);
     const body = request.body === undefined ? undefined : Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body, "utf8");
     const headers: Record<string, string> = { "Accept-Encoding": "gzip", ...(request.headers ?? {}) };
     if (body) headers["Content-Length"] = String(body.length);
     const req = lib.request(
       url,
-      { method: request.method, headers, timeout: request.timeoutMs ?? 10_000, agent: isHttps ? httpsAgent : httpAgent },
+      {
+        method: request.method,
+        timeout: request.timeoutMs ?? 10_000,
+        agent: isHttps ? httpsAgent : httpAgent,
+        ...proxied?.options,
+        headers: { ...headers, ...proxied?.options.headers },
+      },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -102,6 +116,8 @@ export function retryAfterMs(headers: Record<string, string>): number | undefine
 export interface RetryOptions {
   delaysMs?: number[];
   maxRetryAfterMs?: number;
+  /** Retries nothing after this moment, in milliseconds since 1970. */
+  until?: number;
   sleep?: (ms: number) => Promise<void>;
   onRetry?: (info: { attempt: number; delayMs: number; status?: number; error?: unknown }) => void;
 }
@@ -129,14 +145,14 @@ export async function sendWithRetry(
       failure = err;
     }
     if (response && !isRetryableStatus(response.status)) return response;
-    if (attempt >= delays.length) {
-      if (response) return response;
-      throw failure instanceof Error ? failure : new NetworkError(String(failure));
-    }
     let delay = delays[attempt];
     if (response) {
       const asked = retryAfterMs(response.headers);
       if (asked !== undefined) delay = Math.min(Math.max(delay, asked), cap);
+    }
+    if (attempt >= delays.length || (options.until !== undefined && Date.now() + delay >= options.until)) {
+      if (response) return response;
+      throw failure instanceof Error ? failure : new NetworkError(String(failure));
     }
     options.onRetry?.({ attempt: attempt + 1, delayMs: delay, status: response?.status, error: failure });
     await wait(delay);

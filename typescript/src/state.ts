@@ -67,7 +67,18 @@ const state: State = {
   fingerprints: new Map(),
 };
 
+const EXIT_FLUSH_MS = 5_000;
 let exitHookInstalled = false;
+const exitHooks = new Set<() => void>();
+
+/** Runs `fn` when the SDK stops or the process ends, before the last events are sent. */
+export function onExit(fn: () => void): void {
+  exitHooks.add(fn);
+}
+
+function runExitHooks(): void {
+  for (const hook of exitHooks) hook();
+}
 
 export function resolveConfig(options: CoreOptions, env: Record<string, string | undefined> = process.env): ResolvedConfig {
   const creds = resolveCredentials(options, env);
@@ -142,9 +153,18 @@ function installExitHook(): void {
   exitHookInstalled = true;
   // `beforeExit` fires when the event loop empties, which is when a script ends
   // on its own. Sending keeps the loop alive until the batch is out.
+  // When the API does not answer, the program ends anyway: it tries once, for a few seconds.
+  let tried: Exporter | undefined;
   process.on("beforeExit", () => {
+    runExitHooks();
     const exporter = state.exporter;
-    if (exporter && exporter.stats().queued > 0) void exporter.flush();
+    if (!exporter || exporter.stats().queued === 0 || tried === exporter) return;
+    tried = exporter;
+    void exporter.flush(EXIT_FLUSH_MS).then(() => {
+      const left = exporter.stats().queued;
+      if (left > 0) safeLog("warn", `the program ended with ${left} events not sent`);
+      else tried = undefined;
+    });
   });
 }
 
@@ -163,6 +183,7 @@ export async function flush(): Promise<void> {
 
 export async function shutdown(): Promise<void> {
   try {
+    runExitHooks();
     await state.exporter?.shutdown();
   } catch (err) {
     safeLog("error", "shutdown failed", err);
@@ -351,6 +372,7 @@ export function setFingerprint(agent: string, fingerprint: string): void {
 /** True the first time a fingerprint is seen in this process. */
 export function markConfigSent(fingerprint: string): boolean {
   if (state.configsSent.has(fingerprint)) return false;
+  if (state.configsSent.size >= 10_000) state.configsSent.clear();
   state.configsSent.add(fingerprint);
   return true;
 }

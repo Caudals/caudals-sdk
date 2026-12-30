@@ -218,8 +218,8 @@ def _read(path: str) -> bytes:
 
 def _data(value: str) -> Any:
     """The JSON itself, ``@file``, or ``-`` for the standard input."""
-    text = _read(value[1:] if value.startswith("@") else "-").decode("utf-8") if value == "-" or value.startswith("@") else value
     try:
+        text = _read(value[1:] if value.startswith("@") else "-").decode("utf-8-sig") if value == "-" or value.startswith("@") else value
         return json.loads(text)
     except ValueError as exc:
         raise UsageError("--data is not valid JSON: %s" % exc)

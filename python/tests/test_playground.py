@@ -106,6 +106,22 @@ def test_gets_the_whole_conversation_when_it_asks_for_it(sdk):
     assert _playground.Program(last, "last", None).run(call("", messages=messages))["text"] == "Move my visit"
 
 
+def test_reads_an_answer_that_comes_as_a_stream(sdk):
+    def parts(question):
+        yield "Fri"
+        yield "day"
+
+    async def async_parts(question):
+        yield "Fri"
+        yield "day"
+
+    async def gives_one(question):
+        return parts(question)
+
+    for flow in (parts, async_parts, gives_one, lambda question: async_parts(question)):
+        assert run(flow)["text"] == "Friday"
+
+
 def test_an_error_says_where_it_was(sdk):
     class SlotConflict(Exception):
         pass
